@@ -16,6 +16,12 @@ final class Config {
     /** Clamp "a newer version exists" values found in JSON payloads. */
     static final boolean JSON_CLAMP = true;
 
+    /**
+     * Rewrite the app's own version in outgoing OkHttp requests so the server itself decides that
+     * the client is up to date. Turn this off if an app signs its requests including the version.
+     */
+    static final boolean REQUEST_REWRITE = true;
+
     private Config() {
     }
 }

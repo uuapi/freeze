@@ -45,6 +45,26 @@ final class VersionRules {
             "serverversion",
             "upgradeversion"));
 
+    /** Request header / query parameter names that carry the client's own version. */
+    private static final Set<String> REQUEST_KEYS = new HashSet<>(Arrays.asList(
+            "version",
+            "ver",
+            "versioncode",
+            "versionname",
+            "appversion",
+            "appversioncode",
+            "appversionname",
+            "clientversion",
+            "clientversioncode",
+            "clientversionname",
+            "apkversion",
+            "apkversioncode",
+            "buildversion",
+            "buildnumber",
+            "xversion",
+            "xappversion",
+            "xclientversion"));
+
     private VersionRules() {
     }
 
@@ -67,6 +87,10 @@ final class VersionRules {
 
     static boolean isNameKey(String key) {
         return NAME_KEYS.contains(normalize(key));
+    }
+
+    static boolean isRequestKey(String key) {
+        return REQUEST_KEYS.contains(normalize(key));
     }
 
     /** True when {@code candidate} looks like a version code that is newer than the installed one. */

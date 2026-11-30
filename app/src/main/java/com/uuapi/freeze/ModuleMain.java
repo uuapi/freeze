@@ -28,6 +28,14 @@ public class ModuleMain extends XposedModule {
             Logs.warn(this, "version spoof installation failed", throwable);
         }
 
+        if (Config.REQUEST_REWRITE) {
+            try {
+                new RequestVersionHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "request version rewrite installation failed", throwable);
+            }
+        }
+
         if (Config.JSON_CLAMP) {
             try {
                 new JsonVersionHook(this, target).install();

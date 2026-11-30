@@ -10,31 +10,45 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 版本号伪装 | 拦截 `PackageManager` 对**自身包名**的查询，把 `versionCode` / `versionName` 报告成一个足够大的值 |
+| 请求层改写 | 把请求头 / URL 参数里等于本机版本的版本号换成极大值，让**服务端自己**判定「已是最新」 |
+| 版本号伪装 | 拦截 `PackageManager` 对**自身包名**的查询，把 `versionCode` / `versionName` 报告成极大值 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 零配置 | 没有开关和设置页，完全由 LSPosed 的「作用域」决定对哪些应用生效 |
 | 日志可查 | 所有拦截行为都写入 LSPosed 日志，TAG 为 `Freeze` |
 
 ## 原理
 
-绝大多数应用的「检查更新」只有两种写法，模块分别对付：
+应用的「检查更新」有四种常见写法，模块从三个位置分别拦截。
 
-**1）向系统查询自己的版本，再和服务器返回的版本比较**
+### 1）请求层：让服务端自己说「你已是最新」
+
+```java
+request.addHeader("version", BuildConfig.VERSION_NAME);   // 服务端据此判断要不要下发更新
+```
+
+hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.addQueryParameter/setQueryParameter`：
+参数名看起来是版本（`version`、`versionCode`、`app-version`、`clientVersion` …），
+**并且值恰好等于本机版本**时，替换成 `999.999.999` / `999999999`。
+
+这条规则是刻意保守的：`?version=2` 这种表示接口版本的参数，值不等于本机版本，因此原样放过。
+服务端拿到「999.999.999」后自己就会判定客户端比最新版还新，客户端逻辑完全不用改，副作用最小。
+
+### 2）系统层：让本地比较永远不成立
 
 ```java
 PackageInfo info = pm.getPackageInfo(getPackageName(), 0);
 if (serverLatest > info.versionCode) showUpdateDialog();
 ```
 
-模块 hook 了 `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getInstalledPackages*` 方法，
-当返回的 `PackageInfo` 属于被作用域的包名时，把 `versionCode` 改成 `999999999`（若原始版本号更大则改成
+hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getInstalledPackages*` 方法，
+当返回的 `PackageInfo` 属于被作用域的包名时，把 `versionCode` 改成 `999999999`（原始版本号更大则改成
 `Integer.MAX_VALUE`）、`versionName` 改成 `999.999.999`、`longVersionCode` 同步修改。
-这样「服务器版本 > 本机版本」永远不成立。
 
-**2）把版本号编译进代码（`BuildConfig.VERSION_CODE`），直接和服务器返回值比较**
+### 3）数据层：对付写死在代码里的版本号
 
-这种常量已经被内联进字节码，改不了。模块改为在**解析服务器响应**时下手：hook 常见 JSON 库的取值方法，
-当 key 明确表示版本（`versionCode`、`latest_version_code`、`versionName`、`latestVersion`、`version` 等），
+把版本号编译进代码（`BuildConfig.VERSION_CODE`）再和服务器返回值比较的写法，常量已经被内联进字节码，
+改不了。模块改为在**解析响应**时下手：hook 常见 JSON 库的取值方法，当 key 明确表示版本
+（`versionCode`、`latest_version_code`、`versionName`、`latestVersion`、`version` 等），
 且取到的值**比本机版本更新**时，返回本机版本。
 
 只在「值比本机新」时才替换，因此配置项、接口版本号等无关字段不会被误伤。
@@ -73,6 +87,7 @@ if (serverLatest > info.versionCode) showUpdateDialog();
 app/src/main/
 ├── java/com/uuapi/freeze/
 │   ├── ModuleMain.java          # 模块入口，实现 XposedModule
+│   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
@@ -88,11 +103,12 @@ app/src/main/
 
 ## 已知限制
 
-- **服务端判定**：如果更新判断完全在服务端完成（服务端直接下发「请升级」文案或下载链接），本地无法屏蔽。
-- **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效。
+- **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），本地无法屏蔽。
+- **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效；如果应用对请求整体签名（含版本参数），
+  请求层改写会导致验签失败，此时把 `Config.REQUEST_REWRITE` 改为 `false` 重新编译。
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
 - **功能开关**：少数应用会把 `versionCode` 当功能开关用（如 `if (versionCode >= 500)`），伪装后可能出现显示异常；取消勾选即可恢复。
-- **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（JSON 压制仍然有效）。
+- **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（请求层与数据层仍然有效）。
 - **JSON 层风险**：把 `version` 这类通用字段纳入匹配是为了覆盖更多应用，个别应用若用它表示配置版本，可能被压回本机版本号；如需关闭，把 `Config.JSON_CLAMP` 改为 `false` 重新编译即可。
 
 ## 调试
@@ -107,6 +123,8 @@ adb logcat -s Freeze
 I Freeze: preparing com.example.app
 I Freeze: installed version is 1200 (1.2.0)
 I Freeze: version spoof ready (7 PackageManager methods)
+I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
+I Freeze: request version version: 1.2.0 -> 999.999.999
 I Freeze: org.json clamp ready
 I Freeze: gson clamp ready
 ```
