@@ -41,7 +41,7 @@ if (serverLatest > info.versionCode) showUpdateDialog();
 
 ## 安装
 
-1. 从 [Releases](../../releases) 或 Actions 的构建产物下载 `Freeze.apk`；
+1. 从 [Releases](https://github.com/uuapi/freeze/releases) 下载 `freeze.apk`（或按下面的步骤自行构建）；
 2. 安装到已 root 且装好 **LSPosed**（要求支持 Xposed API 101+，即 LSPosed 2.x）的设备；
 3. 在 LSPosed 管理器中启用 **Freeze** 模块；
 4. 进入模块的「作用域」，勾选需要屏蔽更新检测的应用；
@@ -58,8 +58,12 @@ if (serverLatest > info.versionCode) showUpdateDialog();
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-仓库自带 GitHub Actions 工作流（[.github/workflows/build.yml](.github/workflows/build.yml)），
-推送到 `main` 后会自动构建，并在 Actions 页面的 Artifacts 中提供 `Freeze-apk`。
+仓库自带 GitHub Actions 工作流（[.github/workflows/build.yml](.github/workflows/build.yml)）：
+推送到 `main` 会自动构建，产物以 `freeze-apk` 的形式挂在 Actions 页面的 Artifacts 中；
+推送 `v*` 标签则自动创建 Release 并附上 `freeze.apk`。
+
+构建完成后工作流会自检 APK 内容（`META-INF/xposed/java_init.list`、`META-INF/xposed/module.prop`
+以及 `classes.dex` 中的入口类），任何一项缺失都会让构建失败，避免发出装上去不生效的包。
 
 > 默认 release 使用 debug 签名，方便直接安装测试；正式发布前请替换成自己的签名配置。
 
