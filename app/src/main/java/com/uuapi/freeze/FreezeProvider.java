@@ -1,0 +1,146 @@
+package com.uuapi.freeze;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.util.Log;
+
+/**
+ * Receives status events from the processes the module is hooked into, so they can be shown in this
+ * app instead of requiring {@code adb logcat}.
+ *
+ * <p>Only {@code call("log", ...)} is implemented; {@code query}/{@code insert}/{@code update}/
+ * {@code delete} are not, because the data is not a database and the UI reads it in-process.
+ *
+ * <p>The provider is exported (a hooked app has to be able to reach it) but does not trust the
+ * payload: an entry is only stored when the package it claims to be matches the actual calling
+ * package, so one app cannot write entries under another app's name. Entries are capped per package
+ * and messages are truncated, so the store cannot grow without bound.
+ */
+public class FreezeProvider extends ContentProvider {
+
+    /** Authority used by {@code StatusReporter}; changing it requires changing both. */
+    static final String AUTHORITY = "com.uuapi.freeze.provider";
+
+    /** Preferences file shared by the provider (writes) and the UI (reads). */
+    static final String PREFERENCES = "freeze_status";
+
+    private static final String METHOD_LOG = "log";
+    private static final String EXTRA_PACKAGE = "package";
+    private static final String EXTRA_MESSAGE = "message";
+
+    private static final int MAX_MESSAGE_CHARS = 300;
+    private static final int MAX_ENTRIES_PER_PACKAGE = 20;
+    private static final int MAX_PACKAGES = 32;
+
+    @Override
+    public boolean onCreate() {
+        return true;
+    }
+
+    @Override
+    public Bundle call(String method, String arg, Bundle extras) {
+        if (!METHOD_LOG.equals(method) || extras == null) {
+            return null;
+        }
+        String packageName = extras.getString(EXTRA_PACKAGE);
+        String message = extras.getString(EXTRA_MESSAGE);
+        if (packageName == null || message == null || message.isEmpty()) {
+            return null;
+        }
+        if (!packageName.equals(callingPackage())) {
+            // The caller may only write entries under its own name. Logged directly: going through
+            // Logs would call back into this provider.
+            Log.w(Config.TAG, "rejected status entry: claimed " + packageName
+                    + " but caller is " + callingPackage());
+            return null;
+        }
+        String text = message.length() > MAX_MESSAGE_CHARS
+                ? message.substring(0, MAX_MESSAGE_CHARS)
+                : message;
+        record(packageName, text);
+
+        Bundle result = new Bundle();
+        result.putBoolean("ok", true);
+        return result;
+    }
+
+    private String callingPackage() {
+        try {
+            return getCallingPackage();
+        } catch (Throwable throwable) {
+            return null;
+        }
+    }
+
+    private synchronized void record(String packageName, String message) {
+        Context context = getContext();
+        if (context == null) {
+            return;
+        }
+        SharedPreferences preferences =
+                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        String stored = StatusLog.append(
+                preferences.getString(packageName, ""),
+                System.currentTimeMillis(),
+                message,
+                MAX_ENTRIES_PER_PACKAGE);
+        SharedPreferences.Editor editor = preferences.edit();
+        editor.putString(packageName, stored);
+        if (preferences.getAll().size() >= MAX_PACKAGES) {
+            pruneOldest(preferences, packageName);
+        }
+        editor.apply();
+    }
+
+    /** Drops the least recently written package once the store is full. */
+    private void pruneOldest(SharedPreferences preferences, String keep) {
+        String victim = null;
+        long victimTime = Long.MAX_VALUE;
+        for (String key : preferences.getAll().keySet()) {
+            if (key.equals(keep)) {
+                continue;
+            }
+            long last = StatusLog.lastTimestamp(preferences.getString(key, ""));
+            if (last < victimTime) {
+                victimTime = last;
+                victim = key;
+            }
+        }
+        if (victim != null) {
+            preferences.edit().remove(victim).apply();
+        }
+    }
+
+    // ------------------------------------------------------------------ unused
+
+    @Override
+    public Cursor query(Uri uri, String[] projection, String selection,
+                        String[] selectionArgs, String sortOrder) {
+        return null;
+    }
+
+    @Override
+    public String getType(Uri uri) {
+        return null;
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+        return null;
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] selectionArgs) {
+        return 0;
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+        return 0;
+    }
+}

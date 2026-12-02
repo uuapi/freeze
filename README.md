@@ -16,7 +16,7 @@
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
 | 零配置 | 没有开关和设置页，完全由 LSPosed 的「作用域」决定对哪些应用生效 |
-| 日志可查 | 所有拦截行为都写入 LSPosed 日志，TAG 为 `Freeze` |
+| 状态可查 | 拦截记录会回传到模块应用，在模块界面里直接看，不需要 `adb logcat` |
 
 ## 原理
 
@@ -190,9 +190,13 @@ app/src/main/
 │   ├── VersionProbe.java        # 装 hook 之前读取真实版本
 │   ├── Target.java              # 被 hook 应用的状态（类加载器 / 真实版本 / 伪装版本）
 │   ├── Reflect.java             # 反射工具（统一走目标包的 ClassLoader）
-│   ├── Logs.java                # 日志封装
+│   ├── AppContext.java          # 在目标进程里取 Context（反射，失败即降级）
+│   ├── Logs.java                # 日志封装（INFO 同时回传到模块应用）
+│   ├── StatusReporter.java      # 把状态事件异步回传给模块应用
+│   ├── StatusLog.java           # 纯函数：状态记录的编码 / 截断（可单测）
+│   ├── FreezeProvider.java      # 模块应用侧的接收端（ContentProvider#call）
 │   ├── Config.java              # 常量开关
-│   └── MainActivity.java        # 说明页
+│   └── MainActivity.java        # 说明页 + 状态列表
 └── resources/META-INF/xposed/
     ├── java_init.list           # 现代 API 的入口声明
     └── module.prop              # minApiVersion / targetApiVersion
@@ -207,6 +211,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── VersionRulesTest.java        # 字段名匹配 / 版本比较的单测
 ├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
 ├── JsonClampTest.java           # JSON 文本改写（含格式保留 / 畸形输入）的单测
+├── StatusLogTest.java           # 状态记录编码与截断的单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -264,9 +269,17 @@ keystore.properties.example      # 本地签名配置模板
   chunked 响应（长度未知）不会被缓冲。
 - **响应体层会改动业务数据**：如果应用对响应体做校验和 / 签名验证，改写会导致校验失败；
   把 `Config.RESPONSE_CLAMP` 改成 `false` 重新编译即可关闭这一层（其余层不受影响）。
+- **状态回传依赖模块应用可达**：`FreezeProvider` 是 exported 的（作用域内的应用必须能访问），
+  但它只接受「声称的包名 == 实际调用者包名」的记录，因此别的应用无法冒用别人的名字写日志；
+  如果模块应用被停用，回传会静默失败，logcat 仍然正常。
 - **JSON 层风险**：把 `version` 这类通用字段纳入匹配是为了覆盖更多应用，个别应用若用它表示配置版本，可能被压回本机版本号；如需关闭，把 `Config.JSON_CLAMP` 改为 `false` 重新编译即可。
 
 ## 调试
+
+最直接的方式是打开 **Freeze** 应用本身：说明页下方的「状态」列表会按包名分组显示每个作用域应用最近的拦截记录
+（回传的是 INFO 级别的日志，与 logcat 同源）。列表最多保留每个应用 20 条、最多 32 个应用，可一键清空。
+
+也可以直接看 logcat：
 
 ```bash
 adb logcat -s Freeze

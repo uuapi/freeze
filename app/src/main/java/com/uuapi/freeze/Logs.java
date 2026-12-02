@@ -11,10 +11,23 @@ import io.github.libxposed.api.XposedInterface;
  * actually rewritten, and {@link #debug} for anything that can happen per request or per JSON
  * access. Debug messages are compiled out of release builds entirely, which keeps the module from
  * flooding logcat (and from writing version numbers to the log on every network call).
+ *
+ * <p>INFO events are also forwarded to the module app (see {@link StatusReporter}), so the same
+ * information is readable on the phone without {@code adb logcat}.
  */
 final class Logs {
 
+    /**
+     * The package this process is hooked for, set once by {@link ModuleMain}. A hooked process
+     * normally serves exactly one package.
+     */
+    private static volatile String currentPackage;
+
     private Logs() {
+    }
+
+    static void bindPackage(String packageName) {
+        currentPackage = packageName;
     }
 
     static void debug(XposedInterface xposed, String message) {
@@ -30,6 +43,7 @@ final class Logs {
         } catch (Throwable ignored) {
             // logging must never throw
         }
+        StatusReporter.report(currentPackage, message);
     }
 
     static void warn(XposedInterface xposed, String message) {
@@ -38,6 +52,7 @@ final class Logs {
         } catch (Throwable ignored) {
             // logging must never throw
         }
+        StatusReporter.report(currentPackage, message);
     }
 
     static void warn(XposedInterface xposed, String message, Throwable throwable) {
@@ -46,5 +61,6 @@ final class Logs {
         } catch (Throwable ignored) {
             // logging must never throw
         }
+        StatusReporter.report(currentPackage, message);
     }
 }

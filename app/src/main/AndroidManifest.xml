@@ -19,6 +19,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            Receives status events from the processes the module is hooked into. Exported because
+            another app has to reach it; the provider only accepts entries whose claimed package
+            matches the actual caller, so it cannot be used to write under another app's name.
+        -->
+        <provider
+            android:name=".FreezeProvider"
+            android:authorities="com.uuapi.freeze.provider"
+            android:exported="true"
+            android:grantUriPermissions="false" />
     </application>
 
 </manifest>

@@ -22,6 +22,8 @@ public class ModuleMain extends XposedModule {
         // The loader of the hooked package: the only one that can see the app's own libraries
         // (OkHttp, Gson, fastjson) and return the very Class instances the app will use.
         Target target = new Target(packageName, param.getClassLoader());
+        // From here on, every INFO line is also forwarded to the module app's status screen.
+        Logs.bindPackage(packageName);
         Logs.info(this, "preparing " + packageName);
 
         // Before any hook exists, so the values are genuine and available to every layer below.

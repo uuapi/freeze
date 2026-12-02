@@ -4,8 +4,6 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.lang.reflect.Method;
-
 /**
  * Reads the real installed version of the hooked package <em>before</em> {@link PackageManagerHook}
  * is installed.
@@ -54,40 +52,10 @@ final class VersionProbe {
      * not been created yet - which is the case when {@code onPackageReady} runs.
      */
     private static PackageManager packageManager() {
-        Context context = systemContext();
+        Context context = AppContext.system();
         if (context == null) {
-            context = initialApplication();
+            context = AppContext.application();
         }
         return context == null ? null : context.getPackageManager();
-    }
-
-    private static Context systemContext() {
-        try {
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Method current = activityThread.getDeclaredMethod("currentActivityThread");
-            current.setAccessible(true);
-            Object thread = current.invoke(null);
-            if (thread == null) {
-                return null;
-            }
-            Method getSystemContext = activityThread.getDeclaredMethod("getSystemContext");
-            getSystemContext.setAccessible(true);
-            Object context = getSystemContext.invoke(thread);
-            return context instanceof Context ? (Context) context : null;
-        } catch (Throwable throwable) {
-            return null;
-        }
-    }
-
-    private static Context initialApplication() {
-        try {
-            Class<?> appGlobals = Class.forName("android.app.AppGlobals");
-            Method getInitialApplication = appGlobals.getDeclaredMethod("getInitialApplication");
-            getInitialApplication.setAccessible(true);
-            Object application = getInitialApplication.invoke(null);
-            return application instanceof Context ? (Context) application : null;
-        } catch (Throwable throwable) {
-            return null;
-        }
     }
 }
