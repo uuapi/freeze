@@ -19,8 +19,17 @@ public class ModuleMain extends XposedModule {
     @Override
     public void onPackageReady(PackageReadyParam param) {
         String packageName = param.getPackageName();
-        Target target = new Target(packageName);
+        // The loader of the hooked package: the only one that can see the app's own libraries
+        // (OkHttp, Gson, fastjson) and return the very Class instances the app will use.
+        Target target = new Target(packageName, param.getClassLoader());
         Logs.info(this, "preparing " + packageName);
+
+        // Before any hook exists, so the values are genuine and available to every layer below.
+        if (VersionProbe.probe(target)) {
+            Logs.info(this, "installed version is " + target.versionCode() + " (" + target.versionName() + ")");
+        } else {
+            Logs.warn(this, "installed version unknown, will learn it from PackageManager on first use");
+        }
 
         try {
             new PackageManagerHook(this, target).install();
@@ -41,6 +50,14 @@ public class ModuleMain extends XposedModule {
                 new JsonVersionHook(this, target).install();
             } catch (Throwable throwable) {
                 Logs.warn(this, "json clamp installation failed", throwable);
+            }
+        }
+
+        if (Config.BLOCK_STORE_JUMPS) {
+            try {
+                new MarketJumpHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "store jump blocking installation failed", throwable);
             }
         }
     }

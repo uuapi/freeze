@@ -1,6 +1,8 @@
 package com.uuapi.freeze;
 
 import java.lang.reflect.Method;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -15,8 +17,14 @@ import io.github.libxposed.api.XposedInterface;
  */
 final class RequestVersionHook {
 
+    /** Upper bound for the "first hit" log set, so a hostile app cannot grow it without limit. */
+    private static final int MAX_LOGGED_KEYS = 64;
+
     private final XposedInterface xposed;
     private final Target target;
+
+    /** Parameter names that have already been reported at INFO level. */
+    private final Set<String> loggedKeys = ConcurrentHashMap.newKeySet();
 
     RequestVersionHook(XposedInterface xposed, Target target) {
         this.xposed = xposed;
@@ -25,14 +33,19 @@ final class RequestVersionHook {
 
     void install() {
         // OkHttp 3 and 4 share these builder signatures.
-        hookPairs("okhttp3.Request$Builder", new String[]{"header", "addHeader"});
-        hookPairs("okhttp3.HttpUrl$Builder", new String[]{"addQueryParameter", "setQueryParameter"});
+        boolean any = hookPairs("okhttp3.Request$Builder", new String[]{"header", "addHeader"});
+        any |= hookPairs("okhttp3.HttpUrl$Builder", new String[]{"addQueryParameter", "setQueryParameter"});
+        if (!any) {
+            Logs.info(xposed, "request rewrite inactive: okhttp3 is not part of this package");
+        }
     }
 
-    private void hookPairs(String className, String[] methodNames) {
-        Class<?> owner = Reflect.findClass(className);
+    private boolean hookPairs(String className, String[] methodNames) {
+        Class<?> owner = Reflect.findClass(target.classLoader, className);
         if (owner == null) {
-            return;
+            // Normal for apps that do not ship OkHttp; say so instead of failing silently.
+            Logs.info(xposed, "request rewrite skipped: " + className + " not found");
+            return false;
         }
         int hooked = 0;
         for (String name : methodNames) {
@@ -51,9 +64,8 @@ final class RequestVersionHook {
                     if (replaced == null) {
                         return chain.proceed();
                     }
-                    Logs.info(xposed, "request version " + key + ": " + value + " -> " + replaced);
-                    return chain.proceed(new Object[]{key, replaced});
-                });
+                    logRewrite((String) key, (String) value, replaced);
+                    return chain.proceed(new Object[]{key, replaced});                });
                 hooked++;
             } catch (Throwable throwable) {
                 Logs.warn(xposed, "cannot hook " + className + "." + name, throwable);
@@ -62,32 +74,35 @@ final class RequestVersionHook {
         if (hooked > 0) {
             Logs.info(xposed, "request version rewrite ready: " + className + " (" + hooked + " methods)");
         }
+        return hooked > 0;
     }
 
     /**
+     * The first rewrite of a given parameter is reported at INFO so the user can confirm the layer
+     * works; repeats only appear in debug builds. Without this an app that sends the version on
+     * every call would fill logcat and leak the version of every request.
+     */
+    private void logRewrite(String key, String value, String replaced) {
+        String message = "request version " + key + ": " + value + " -> " + replaced;
+        if (loggedKeys.size() < MAX_LOGGED_KEYS && loggedKeys.add(key)) {
+            Logs.info(xposed, message);
+        } else {
+            Logs.debug(xposed, message);
+        }
+    }
+
+    /**
+     * Delegates to {@link RewriteRules} so the decision stays unit testable.
+     *
      * @return the replacement value, or {@code null} when the parameter must stay untouched
      */
     private String rewrite(String name, String value) {
-        if (!VersionRules.isRequestKey(name) || !target.versionKnown() || value.isEmpty()) {
-            return null;
-        }
-
-        String installedName = target.versionName();
-        String installedCode = String.valueOf(target.versionCode());
-        String spoofName = Config.SPOOF_VERSION_NAME;
-        String spoofCode = String.valueOf(target.spoofedVersionCode());
-
-        if (value.equals(installedCode)) {
-            return spoofCode;
-        }
-        if (installedName != null && value.equals(installedName)) {
-            return spoofName;
-        }
-        if (installedName != null && value.length() == installedName.length() + 1
-                && (value.charAt(0) == 'v' || value.charAt(0) == 'V')
-                && value.substring(1).equals(installedName)) {
-            return "v" + spoofName;
-        }
-        return null;
+        return RewriteRules.rewriteRequest(
+                name,
+                value,
+                target.versionName(),
+                target.versionCode(),
+                Config.SPOOF_VERSION_NAME,
+                String.valueOf(target.spoofedVersionCode()));
     }
 }

@@ -6,10 +6,22 @@ import io.github.libxposed.api.XposedInterface;
 
 /**
  * Thin wrapper around the framework logger so that a logging failure can never break a hook.
+ *
+ * <p>Two levels are used: {@link #info} for one-off startup facts and the first time an app is
+ * actually rewritten, and {@link #debug} for anything that can happen per request or per JSON
+ * access. Debug messages are compiled out of release builds entirely, which keeps the module from
+ * flooding logcat (and from writing version numbers to the log on every network call).
  */
 final class Logs {
 
     private Logs() {
+    }
+
+    static void debug(XposedInterface xposed, String message) {
+        if (!BuildConfig.DEBUG) {
+            return;
+        }
+        info(xposed, message);
     }
 
     static void info(XposedInterface xposed, String message) {

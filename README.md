@@ -13,12 +13,13 @@
 | 请求层改写 | 把请求头 / URL 参数里等于本机版本的版本号换成极大值，让**服务端自己**判定「已是最新」 |
 | 版本号伪装 | 拦截 `PackageManager` 对**自身包名**的查询，把 `versionCode` / `versionName` 报告成极大值 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
+| 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
 | 零配置 | 没有开关和设置页，完全由 LSPosed 的「作用域」决定对哪些应用生效 |
 | 日志可查 | 所有拦截行为都写入 LSPosed 日志，TAG 为 `Freeze` |
 
 ## 原理
 
-应用的「检查更新」有四种常见写法，模块从三个位置分别拦截。
+应用的「检查更新」有四种常见写法，模块从四个位置分别拦截。
 
 ### 1）请求层：让服务端自己说「你已是最新」
 
@@ -33,6 +34,10 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 这条规则是刻意保守的：`?version=2` 这种表示接口版本的参数，值不等于本机版本，因此原样放过。
 服务端拿到「999.999.999」后自己就会判定客户端比最新版还新，客户端逻辑完全不用改，副作用最小。
 
+参数名按**词**匹配，因此 `X-Client-Version-Code`、`X-App-Version` 这类带厂商前缀的头同样能识别；
+但含 `api` / `sdk` / `schema` / `protocol` / `min` / `max` / `target` 等词的参数会被排除
+（`api_version`、`minVersion` 改写后会变成"声称自己支持更高版本"，风险大于收益）。
+
 ### 2）系统层：让本地比较永远不成立
 
 ```java
@@ -43,6 +48,7 @@ if (serverLatest > info.versionCode) showUpdateDialog();
 hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getInstalledPackages*` 方法，
 当返回的 `PackageInfo` 属于被作用域的包名时，把 `versionCode` 改成 `999999999`（原始版本号更大则改成
 `Integer.MAX_VALUE`）、`versionName` 改成 `999.999.999`、`longVersionCode` 同步修改。
+`versionName` 的伪装可以用 `Config.REPORT_SPOOFED_VERSION_NAME` 关掉，只伪装 `versionCode`。
 
 ### 3）数据层：对付写死在代码里的版本号
 
@@ -52,6 +58,22 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 且取到的值**比本机版本更新**时，返回本机版本。
 
 只在「值比本机新」时才替换，因此配置项、接口版本号等无关字段不会被误伤。
+
+### 4）跳转层：拦掉「直接跳商店」
+
+不少强制更新根本不做版本比较：
+
+```java
+startActivity(new Intent(Intent.ACTION_VIEW,
+        Uri.parse("market://details?id=" + getPackageName())));
+```
+
+这种跳转和前两层完全无关。模块 hook `Activity` / `ContextWrapper` 的 `startActivity*`，
+当 Intent 的 data 恰好是**本应用自己**的商店详情页（`market://`、`samsungapps://`、`play.google.com`，
+且 `id` 参数等于本包名）时直接丢弃，客户端不会看到商店页。
+
+判定规则写在 `RewriteRules.isOwnStoreJump` 里，只针对自己的包名，因此指向别的应用、别的 scheme、
+以及应用自己的 deep link 都不会被误伤。
 
 ## 安装
 
@@ -70,16 +92,61 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 ```bash
 ./gradlew :app:assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
+
+./gradlew :app:testDebugUnitTest
+# 单元测试：VersionRules / Target
 ```
 
-仓库自带 GitHub Actions 工作流（[.github/workflows/build.yml](.github/workflows/build.yml)）：
-推送到 `main` 会自动构建，产物以 `freeze-apk` 的形式挂在 Actions 页面的 Artifacts 中；
-推送 `v*` 标签则自动创建 Release 并附上 `freeze.apk`。
+### 版本号
 
+`versionCode` / `versionName` 不再写死。CI 从 git 推导后通过环境变量传入：
+
+```bash
+FREEZE_VERSION_CODE=$((1000 + $(git rev-list --count HEAD)))
+FREEZE_VERSION_NAME=$(git describe --tags --always --dirty | sed 's/^v//')
+```
+
+本地构建可以用 `-Pfreeze.versionCode=1234 -Pfreeze.versionName=1.3.0` 覆盖，缺省是 `1000` / `1.2.0`。
+兜底值刻意留在历史版本号之上，保证本地构建的包还能覆盖安装旧版。
+
+### 签名
+
+**必须配置固定签名**，否则每台机器 / 每次 CI 产出的 APK 签名都不同，用户无法覆盖升级
+（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。签名信息从环境变量或 `local.properties` 读取，
+不要提交进仓库：
+
+| 环境变量 | `local.properties` | 说明 |
+| --- | --- | --- |
+| `FREEZE_STORE_FILE` | `freeze.storeFile` | keystore 路径 |
+| `FREEZE_STORE_PASSWORD` | `freeze.storePassword` | keystore 口令 |
+| `FREEZE_KEY_ALIAS` | `freeze.keyAlias` | 密钥别名 |
+| `FREEZE_KEY_PASSWORD` | `freeze.keyPassword` | 密钥口令（缺省同 keystore 口令） |
+
+```bash
+keytool -genkeypair -v -keystore freeze.jks -alias freeze \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+也可以直接复制仓库里的 [`keystore.properties.example`](keystore.properties.example) 为 `local.properties` 再填写。
+签名参数必须**全有或全无**：只配了一半会直接让构建失败，而不是悄悄退回 debug 签名。
+`*.jks` / `*.keystore` / `local.properties` 已在 `.gitignore` 里。
+
+CI 上把 keystore 以 base64 存进仓库 secret `FREEZE_KEYSTORE_BASE64`，再配好
+`FREEZE_STORE_PASSWORD` / `FREEZE_KEY_ALIAS` / `FREEZE_KEY_PASSWORD` 三个 secret 即可；
+未配置时会退回 debug 签名，并在构建日志里给出警告；只配置一部分则会直接失败。
+
+### CI
+
+仓库有两个工作流：
+
+- [`.github/workflows/test.yml`](.github/workflows/test.yml)：PR 上跑单元测试 + `lintDebug`，上传测试与 lint 报告；
+- [`.github/workflows/build.yml`](.github/workflows/build.yml)：推送到 `main` 或打 `v*` 标签时构建，
+  产物以 `freeze-apk` 挂在 Actions 的 Artifacts 中；打标签时自动创建 Release。
+
+两者都带 Gradle wrapper 校验、Gradle 依赖缓存和并发分组（同分支的新提交会取消旧任务）。
 构建完成后工作流会自检 APK 内容（`META-INF/xposed/java_init.list`、`META-INF/xposed/module.prop`
 以及 `classes.dex` 中的入口类），任何一项缺失都会让构建失败，避免发出装上去不生效的包。
-
-> 默认 release 使用 debug 签名，方便直接安装测试；正式发布前请替换成自己的签名配置。
+构建失败时的日志只会从 `main` 分支推送到 `ci-log` 分支（PR 不再触发强推）。
 
 ## 项目结构
 
@@ -90,19 +157,74 @@ app/src/main/
 │   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制
+│   ├── MarketJumpHook.java      # 强制跳商店的 Intent 拦截
+│   ├── RewriteRules.java        # 纯函数：是否改写 / 是否拦截（可单测）
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
-│   ├── Target.java              # 被 hook 应用的状态（真实版本 / 伪装版本）
-│   ├── Reflect.java             # 反射工具
+│   ├── VersionProbe.java        # 装 hook 之前读取真实版本
+│   ├── Target.java              # 被 hook 应用的状态（类加载器 / 真实版本 / 伪装版本）
+│   ├── Reflect.java             # 反射工具（统一走目标包的 ClassLoader）
 │   ├── Logs.java                # 日志封装
 │   ├── Config.java              # 常量开关
 │   └── MainActivity.java        # 说明页
 └── resources/META-INF/xposed/
     ├── java_init.list           # 现代 API 的入口声明
     └── module.prop              # minApiVersion / targetApiVersion
+
+app/src/main/res/
+├── values/strings.xml           # 默认（英文）
+├── values-zh-rCN/strings.xml    # 简体中文
+├── drawable/                    # 自适应图标的前景 / 背景
+└── mipmap-anydpi-v26/           # 自适应图标（minSdk 26，无需位图）
+
+app/src/test/java/com/uuapi/freeze/
+├── VersionRulesTest.java        # 字段名匹配 / 版本比较的单测
+├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
+└── TargetTest.java              # 版本状态机的单测
+
+keystore.properties.example      # 本地签名配置模板
 ```
+
+> 目标类（`okhttp3.*`、`com.google.gson.*`、`com.alibaba.fastjson*`）一律通过
+> `PackageReadyParam#getClassLoader()` 解析：模块自己的 ClassLoader 只看得见 boot classpath，
+> 用它去 `Class.forName` 会静默失败，而且拿到的也不会是 App 实际使用的那个 `Class`。
+
+## 参考项目
+
+同类模块里有两个实现值得对照，本项目吸收了其中成本低、收益明确的部分：
+
+| 参考项目 | 借鉴的做法 | 是否采纳 |
+| --- | --- | --- |
+| [PlayVersionSpoofer](https://github.com/byemaxx/PlayVersionSpoofer) | `PackageManager` 全签名覆盖：`PackageInfoFlags`、`getPackageInfoAsUser`、`getInstalledPackagesAsUser`、Android 13+ 的 `VersionedPackage` 重载 | 采纳（`PackageManagerHook` 按方法名前缀扫描，`VersionedPackage` 单独识别） |
+| 同上 | 日志「首次命中打 INFO，后续只打 DEBUG」，debug 构建才输出详细日志 | 采纳（`Logs.debug` 受 `BuildConfig.DEBUG` 门控） |
+| 同上 | CI 拆分（PR 跑测试 / 主干构建发布）、wrapper 校验、并发分组、签名密钥「全有或全无」 | 采纳（`test.yml` + `build.yml`） |
+| 同上 | `keystore.properties.example`、自适应图标、默认英文 + `values-zh-rCN` | 采纳 |
+| 同上 | DexKit 动态定位混淆方法 + 按已安装版本号缓存结果 | 未采纳：本模块拦截的都是稳定的公开 API，不需要扫 APK |
+| [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | 作用域交给 LSPosed、模块自身只做说明页；配置走「模块应用写、目标进程读」的通道 | 部分采纳：说明页保留，运行时开关暂缓（见下） |
+| 同上 | issue 模板、多语言 README、模板化的作用域配置 | 未采纳：模块没有需要模板化的配置 |
+
+运行时开关（像 PlayVersionSpoofer 那样在模块界面里关掉某一层，而不是改代码重编译）需要把配置从模块应用
+传到目标进程。libxposed 提供了 `getRemotePreferences()`，但**写入侧**依赖框架与模块应用之间的私有约定，
+本项目没有实证验证，因此先保留 `Config` 里的编译期开关，等确认后再改。
 
 ## 已知限制
 
+- **关于页会显示假版本**：`versionName` 默认被报告成 `999.999.999`，App 自己的「关于 / 设置」页会照实显示它。
+  把 `Config.REPORT_SPOOFED_VERSION_NAME` 改成 `false` 就只伪装 `versionCode`（更新判断照样失效，
+  因为 `versionCode` 已经是极大值）；代价是那些拿 `versionName` 跟服务端比的应用不再被拦截。
+- **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
+  `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
+  根本不经过这些 getter，因此拦不住。
+- **请求层只覆盖 OkHttp 的 header 与 query**：请求体里的 `{"version":"1.2.0"}`、`User-Agent: App/1.2.0`、
+  `HttpURLConnection` / Cronet / WebView 里的 H5 更新页都不在覆盖范围内；OkHttp 被 relocate
+  （改包名）的应用也拦不到。
+- **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
+  与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
+  `IPackageManager` binder 的调用不在覆盖范围内。
+- **跳转拦截是静默的**：被拦掉的 Intent 直接当作「已启动」，调用方不会收到异常或结果。
+  如果某个应用在跳转后等待 `startActivityForResult` 的回调，可能走不到后续逻辑；
+  遇到这种情况把 `Config.BLOCK_STORE_JUMPS` 改成 `false` 重新编译即可。
+  只拦截 `market://` / `samsungapps://` / `play.google.com` 上**本包名**的详情页，
+  指向别的应用或其它 scheme 的链接不受影响。
 - **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），本地无法屏蔽。
 - **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效；如果应用对请求整体签名（含版本参数），
   请求层改写会导致验签失败，此时把 `Config.REQUEST_REWRITE` 改为 `false` 重新编译。
@@ -117,17 +239,37 @@ app/src/main/
 adb logcat -s Freeze
 ```
 
-正常日志形如：
+正常日志形如（每次进程启动一组，之后是拦截记录）：
 
 ```
 I Freeze: preparing com.example.app
 I Freeze: installed version is 1200 (1.2.0)
-I Freeze: version spoof ready (7 PackageManager methods)
+I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
-I Freeze: request version version: 1.2.0 -> 999.999.999
-I Freeze: org.json clamp ready
-I Freeze: gson clamp ready
+I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
+I Freeze: store jump blocking ready (4 methods)
+I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
+I Freeze: org.json clamp ready (13 getters)
+I Freeze: gson clamp ready (JsonObject.get)
+I Freeze: blocked forced update jump: market://details?id=com.example.app
 ```
+
+怎么判断哪一层真的生效了：
+
+| 日志 | 含义 |
+| --- | --- |
+| `installed version unknown, will learn it from PackageManager on first use` | 装 hook 前读不到真实版本，数据层与请求层要等 App 自己查一次 `PackageManager` 之后才生效 |
+| `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层对它无效 |
+| `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
+| `blocked forced update jump: ...` | 拦到了一次强制跳商店；这条出现说明前几层没拦住、跳转层兜住了 |
+| `store jump blocking unavailable` | 该 ROM 的 `Activity` / `ContextWrapper` 结构异常，跳转层未生效（其余层不受影响） |
+| 完全没有 `preparing ...` | 模块没被注入，检查 LSPosed 里的作用域勾选 |
+
+各层都"跳过"是正常的——它只说明这个 App 走的是别的路径（例如更新判断完全在服务端）。
+
+日志分两级：**每种参数名 / 字段名的首次命中打 INFO**（上表的 `request version ... -> ...` 就是首次命中），
+之后同一参数只在 debug 构建里输出。这样高频接口既不会刷屏，也不会把每个请求的版本号写进日志。
+Release 包默认没有逐次日志，需要逐次排查时请构建 debug 变体。
 
 ## 免责声明
 

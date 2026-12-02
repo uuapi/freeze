@@ -2,6 +2,8 @@ package com.uuapi.freeze;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -13,6 +15,10 @@ import io.github.libxposed.api.XposedInterface;
  * <p>The getters of the common JSON libraries are hooked: when the requested key unambiguously
  * names a version and the stored value claims to be newer than the installed build, the installed
  * value is returned instead. Everything else passes through untouched.
+ *
+ * <p>Coverage note: only map style parsing ({@code JSONObject.getXxx(key)}) is intercepted.
+ * {@code Gson.fromJson(json, Bean.class)} and {@code JSON.parseObject(json, Bean.class)} bind
+ * fields reflectively and never call these getters, so they are not covered.
  */
 final class JsonVersionHook {
 
@@ -21,6 +27,15 @@ final class JsonVersionHook {
 
     private Constructor<?> gsonNumberPrimitive;
     private Constructor<?> gsonStringPrimitive;
+
+    /** Getters hooked so far, only used to make the startup log truthful. */
+    private int typedHooks;
+
+    /** Upper bound for the "first clamp" log set. */
+    private static final int MAX_LOGGED_KEYS = 64;
+
+    /** "library:key" pairs already reported at INFO level. */
+    private final Set<String> loggedKeys = ConcurrentHashMap.newKeySet();
 
     JsonVersionHook(XposedInterface xposed, Target target) {
         this.xposed = xposed;
@@ -37,10 +52,12 @@ final class JsonVersionHook {
     // ------------------------------------------------------------------ org.json
 
     private void hookOrgJson() {
-        Class<?> owner = Reflect.findClass("org.json.JSONObject");
+        Class<?> owner = Reflect.findClass(target.classLoader, "org.json.JSONObject");
         if (owner == null) {
+            Logs.warn(xposed, "org.json not found, clamp skipped");
             return;
         }
+        int before = typedHooks;
         hookTyped(owner, "getInt", new Class<?>[]{String.class}, int.class);
         hookTyped(owner, "optInt", new Class<?>[]{String.class}, int.class);
         hookTyped(owner, "optInt", new Class<?>[]{String.class, int.class}, int.class);
@@ -54,15 +71,16 @@ final class JsonVersionHook {
         hookTyped(owner, "optString", new Class<?>[]{String.class}, String.class);
         hookTyped(owner, "optString", new Class<?>[]{String.class, String.class}, String.class);
         hookTyped(owner, "get", new Class<?>[]{String.class}, Object.class);
-        Logs.info(xposed, "org.json clamp ready");
+        Logs.info(xposed, "org.json clamp ready (" + (typedHooks - before) + " getters)");
     }
 
     // ------------------------------------------------------------------ gson
 
     private void hookGson() {
-        Class<?> jsonObject = Reflect.findClass("com.google.gson.JsonObject");
-        Class<?> primitive = Reflect.findClass("com.google.gson.JsonPrimitive");
+        Class<?> jsonObject = Reflect.findClass(target.classLoader, "com.google.gson.JsonObject");
+        Class<?> primitive = Reflect.findClass(target.classLoader, "com.google.gson.JsonPrimitive");
         if (jsonObject == null || primitive == null) {
+            Logs.info(xposed, "gson clamp skipped: gson is not part of this package");
             return;
         }
         try {
@@ -75,6 +93,7 @@ final class JsonVersionHook {
 
         Method get = Reflect.findMethod(jsonObject, "get", String.class);
         if (get == null) {
+            Logs.warn(xposed, "gson JsonObject.get not found, clamp skipped");
             return;
         }
         try {
@@ -84,9 +103,13 @@ final class JsonVersionHook {
                 if (!(key instanceof String) || element == null) {
                     return element;
                 }
-                return rewriteGson((String) key, element);
+                Object rewritten = rewriteGson((String) key, element);
+                if (rewritten != element) {
+                    logClamp("gson", (String) key, element, rewritten);
+                }
+                return rewritten;
             });
-            Logs.info(xposed, "gson clamp ready");
+            Logs.info(xposed, "gson clamp ready (JsonObject.get)");
         } catch (Throwable throwable) {
             Logs.warn(xposed, "cannot hook gson JsonObject.get", throwable);
         }
@@ -140,10 +163,11 @@ final class JsonVersionHook {
     // ------------------------------------------------------------------ fastjson 1 / 2
 
     private void hookFastjson(String className) {
-        Class<?> owner = Reflect.findClass(className);
+        Class<?> owner = Reflect.findClass(target.classLoader, className);
         if (owner == null) {
             return;
         }
+        int before = typedHooks;
         hookTyped(owner, "getIntValue", new Class<?>[]{String.class}, int.class);
         hookTyped(owner, "getInteger", new Class<?>[]{String.class}, Integer.class);
         hookTyped(owner, "getLongValue", new Class<?>[]{String.class}, long.class);
@@ -154,10 +178,24 @@ final class JsonVersionHook {
         hookTyped(owner, "getFloat", new Class<?>[]{String.class}, Float.class);
         hookTyped(owner, "getString", new Class<?>[]{String.class}, String.class);
         hookTyped(owner, "get", new Class<?>[]{String.class}, Object.class);
-        Logs.info(xposed, "fastjson clamp ready: " + className);
+        Logs.info(xposed, "fastjson clamp ready: " + className + " (" + (typedHooks - before) + " getters)");
     }
 
     // ------------------------------------------------------------------ shared
+
+    /**
+     * Reports the first clamp of a given key at INFO; repeats are debug-only so that a chatty app
+     * cannot flood logcat.
+     */
+    private void logClamp(String library, String key, Object from, Object to) {
+        String message = library + " clamp " + key + ": " + from + " -> " + to;
+        String id = library + ':' + key;
+        if (loggedKeys.size() < MAX_LOGGED_KEYS && loggedKeys.add(id)) {
+            Logs.info(xposed, message);
+        } else {
+            Logs.debug(xposed, message);
+        }
+    }
 
     private void hookTyped(Class<?> owner, String name, Class<?>[] signature, Class<?> returnType) {
         Method method = Reflect.findMethod(owner, name, signature);
@@ -171,8 +209,13 @@ final class JsonVersionHook {
                 if (!(key instanceof String) || value == null) {
                     return value;
                 }
-                return rewrite((String) key, value, returnType);
+                Object rewritten = rewrite((String) key, value, returnType);
+                if (rewritten != value) {
+                    logClamp(owner.getSimpleName(), (String) key, value, rewritten);
+                }
+                return rewritten;
             });
+            typedHooks++;
         } catch (Throwable throwable) {
             Logs.warn(xposed, "cannot hook " + owner.getSimpleName() + "." + name, throwable);
         }

@@ -23,7 +23,7 @@ final class PackageManagerHook {
     }
 
     void install() {
-        Class<?> owner = Reflect.findClass("android.app.ApplicationPackageManager");
+        Class<?> owner = Reflect.findClass(target.classLoader, "android.app.ApplicationPackageManager");
         if (owner == null) {
             Logs.warn(xposed, "ApplicationPackageManager not found, version spoof disabled");
             return;
@@ -62,15 +62,22 @@ final class PackageManagerHook {
         if (method.getReturnType() == void.class) {
             return false;
         }
+        // getInstalledPackages(int), the PackageInfoFlags variants and the AsUser() overloads all
+        // share this prefix; none of them takes a package name, so the whole result list is patched.
         if (name.startsWith("getInstalledPackages")) {
-            // getInstalledPackages(int) and the PackageInfoFlags variants take no package name.
             return true;
         }
         if (!name.startsWith("getPackageInfo")) {
             return false;
         }
         Class<?>[] parameters = method.getParameterTypes();
-        return parameters.length >= 1 && parameters[0] == String.class;
+        if (parameters.length == 0) {
+            return false;
+        }
+        // getPackageInfo(String, ...), getPackageInfoAsUser(String, ...) and the Android 33+
+        // getPackageInfo(VersionedPackage, ...) overloads.
+        Class<?> first = parameters[0];
+        return first == String.class || "android.content.pm.VersionedPackage".equals(first.getName());
     }
 
     private void patch(PackageInfo info) {
@@ -90,10 +97,12 @@ final class PackageManagerHook {
         } catch (Throwable ignored) {
             // field is public, but never let a rewrite break the caller
         }
-        try {
-            info.versionName = Config.SPOOF_VERSION_NAME;
-        } catch (Throwable ignored) {
-            // see above
+        if (Config.REPORT_SPOOFED_VERSION_NAME) {
+            try {
+                info.versionName = Config.SPOOF_VERSION_NAME;
+            } catch (Throwable ignored) {
+                // see above
+            }
         }
         Reflect.setLongField(info, "longVersionCode", code);
     }

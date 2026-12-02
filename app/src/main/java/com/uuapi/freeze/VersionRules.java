@@ -65,6 +65,35 @@ final class VersionRules {
             "xappversion",
             "xclientversion"));
 
+    /**
+     * Words that mark a header / query parameter as carrying the client's own version. Compared per
+     * word, so {@code X-Client-Version-Code} is recognised while {@code conversion} is not.
+     */
+    private static final Set<String> VERSION_WORDS = new HashSet<>(Arrays.asList(
+            "version",
+            "ver"));
+
+    /**
+     * Words that change the meaning of "version" into a constraint or a foreign version, e.g.
+     * {@code api_version}, {@code minVersion}, {@code sdkVersion}. Rewriting those would tell the
+     * server that this client supports more than it does, so they are left alone.
+     */
+    private static final Set<String> BLOCKED_WORDS = new HashSet<>(Arrays.asList(
+            "api",
+            "sdk",
+            "schema",
+            "protocol",
+            "os",
+            "android",
+            "system",
+            "min",
+            "max",
+            "minimum",
+            "maximum",
+            "required",
+            "target",
+            "supported"));
+
     private VersionRules() {
     }
 
@@ -81,6 +110,26 @@ final class VersionRules {
         return builder.toString();
     }
 
+    /**
+     * Splits a header name into lower-case words on separators and camelCase boundaries, so
+     * {@code X-Client-Version-Code} becomes [x, client, version, code].
+     */
+    private static String[] words(String key) {
+        StringBuilder builder = new StringBuilder(key.length() * 2);
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c == '_' || c == '-' || c == ' ' || c == '.' || c == ':') {
+                builder.append(' ');
+                continue;
+            }
+            if (i > 0 && Character.isUpperCase(c) && Character.isLowerCase(key.charAt(i - 1))) {
+                builder.append(' ');
+            }
+            builder.append(Character.toLowerCase(c));
+        }
+        return builder.toString().split(" +");
+    }
+
     static boolean isCodeKey(String key) {
         return CODE_KEYS.contains(normalize(key));
     }
@@ -90,7 +139,19 @@ final class VersionRules {
     }
 
     static boolean isRequestKey(String key) {
-        return REQUEST_KEYS.contains(normalize(key));
+        if (REQUEST_KEYS.contains(normalize(key))) {
+            return true;
+        }
+        boolean hasVersion = false;
+        for (String word : words(key)) {
+            if (BLOCKED_WORDS.contains(word)) {
+                return false;
+            }
+            if (VERSION_WORDS.contains(word)) {
+                hasVersion = true;
+            }
+        }
+        return hasVersion;
     }
 
     /** True when {@code candidate} looks like a version code that is newer than the installed one. */

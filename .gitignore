@@ -13,6 +13,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# Signing material - never commit
+*.jks
+*.keystore
+keystore.properties
+
 # IDE
 .idea/
 *.iml

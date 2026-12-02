@@ -1,18 +1,23 @@
 package com.uuapi.freeze;
 
 /**
- * State of the hooked package: its real installed version (observed from the first unmodified
- * {@code PackageInfo}) and the version that is reported to the app instead.
+ * State of the hooked package: the class loader that owns its code, its real installed version
+ * (observed from the first unmodified {@code PackageInfo}) and the version that is reported to the
+ * app instead.
  */
 final class Target {
 
     final String packageName;
 
+    /** Loader of the hooked package; every target class must be resolved through it. */
+    final ClassLoader classLoader;
+
     private volatile int versionCode = -1;
     private volatile String versionName;
 
-    Target(String packageName) {
+    Target(String packageName, ClassLoader classLoader) {
         this.packageName = packageName;
+        this.classLoader = classLoader;
     }
 
     int versionCode() {
@@ -28,8 +33,10 @@ final class Target {
     }
 
     /**
-     * Records the real installed version the first time the app asks the system for its own
-     * {@code PackageInfo}. Called before the result is rewritten, so the values are genuine.
+     * Records the real installed version the first time it is observed - either by
+     * {@link VersionProbe} before any hook is installed, or from the first unmodified
+     * {@code PackageInfo} the app asks for. Later observations never overwrite it, so a value that
+     * already went through {@link PackageManagerHook} cannot poison the record.
      */
     void observe(int code, String name) {
         if (versionCode <= 0 && code > 0) {

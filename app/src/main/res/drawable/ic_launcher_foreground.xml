@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hexagon ring: "frozen / paused" without any app-specific artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M84,54 L69,80 L39,80 L24,54 L39,28 L69,28 Z M73,54 L63.5,70.45 L44.5,70.45 L35,54 L44.5,37.55 L63.5,37.55 Z" />
+</vector>

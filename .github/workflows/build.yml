@@ -4,20 +4,34 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Assemble release APK
     runs-on: ubuntu-latest
 
+    env:
+      # Optional: set these repository secrets to sign releases with a stable key.
+      # Without them the APK is debug-signed and cannot be installed over a previous build.
+      FREEZE_KEYSTORE_BASE64: ${{ secrets.FREEZE_KEYSTORE_BASE64 }}
+      FREEZE_STORE_PASSWORD: ${{ secrets.FREEZE_STORE_PASSWORD }}
+      FREEZE_KEY_ALIAS: ${{ secrets.FREEZE_KEY_ALIAS }}
+      FREEZE_KEY_PASSWORD: ${{ secrets.FREEZE_KEY_PASSWORD }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # git describe / git rev-list need the full history and the tags.
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -25,12 +39,53 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      # A half-configured keystore is a mistake: fail instead of silently shipping a debug-signed
+      # APK that cannot be installed over the previous release.
+      - name: Check signing configuration
+        id: signing
+        run: |
+          present=0
+          for name in FREEZE_KEYSTORE_BASE64 FREEZE_STORE_PASSWORD FREEZE_KEY_ALIAS; do
+            if [ -n "${!name}" ]; then present=$((present + 1)); fi
+          done
+          if [ "$present" -ne 0 ] && [ "$present" -ne 3 ]; then
+            echo "::error::Release signing secrets must all be set or all be absent."
+            exit 1
+          fi
+          if [ "$present" -eq 3 ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing secrets configured; the APK will be debug-signed."
+          fi
+
+      - name: Decode release keystore
+        if: steps.signing.outputs.enabled == 'true'
+        run: |
+          printf '%s' "$FREEZE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/freeze.jks"
+          echo "FREEZE_STORE_FILE=$RUNNER_TEMP/freeze.jks" >> "$GITHUB_ENV"
+
+      - name: Resolve version
+        run: |
+          echo "FREEZE_VERSION_CODE=$((1000 + $(git rev-list --count HEAD)))" >> "$GITHUB_ENV"
+          echo "FREEZE_VERSION_NAME=$(git describe --tags --always --dirty | sed 's/^v//')" >> "$GITHUB_ENV"
+
+      - name: Unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build
         id: build
         continue-on-error: true
         run: |
           set -o pipefail
-          chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Report failure
@@ -42,7 +97,7 @@ jobs:
           echo "::error title=Gradle failure::${summary}"
 
       - name: Publish build log
-        if: failure()
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           [ -f build.log ] || echo "build step did not run" > build.log
           git config user.name "github-actions"
@@ -73,6 +128,8 @@ jobs:
           echo "--- entry class in dex ---"
           unzip -p "$apk" classes.dex | strings | grep -q 'Lcom/uuapi/freeze/ModuleMain;' \
             || { echo "::error::module entry class not found in classes.dex"; exit 1; }
+          echo "--- package metadata ---"
+          aapt2 dump badging "$apk" | grep -E "^(package|application-label|application-icon)" || true
           echo "APK self-check passed"
 
       - name: Upload APK

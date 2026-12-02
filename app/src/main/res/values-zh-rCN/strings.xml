@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Freeze</string>
+    <string name="app_desc">让作用域内的应用认为当前已是最新版本，不再提示更新</string>
+    <string name="about_text">Freeze\n\n作用：在 LSPosed 里勾选某个应用后，该应用会认为自己的版本已经是最新的，从而不再弹更新提示、不再强制跳转更新。\n\n生效方式：\n1. 在 LSPosed 中启用本模块；\n2. 在「作用域」里勾选需要屏蔽更新检测的应用；\n3. 强制停止并重新打开该应用（部分应用需要重启手机）。\n\n三层拦截（任一层命中即可）：\n· 请求层：把请求头 / URL 参数里「等于本机版本」的版本号改成极大值，让服务端自己认为客户端已是最新；\n· 系统层：拦截 PackageManager 对自身包名的查询，把 versionCode / versionName 报告成极大值；\n· 数据层：拦截 org.json / Gson / fastjson 的取值，把「比本机更新」的版本字段压回本机版本，用于对付把版本号写死在 BuildConfig 的应用。\n\n限制：\n· 更新判断完全在服务端完成、或使用签名 / 校验和比对的应用无法屏蔽；\n· 应用商店（Play 商店等）自己显示的「更新」按钮不受影响；\n· 少数应用会把 versionCode 用于功能开关，屏蔽后可能出现显示异常。\n\n日志：过滤 TAG「Freeze」可查看拦截记录。</string>
+    <string name="about_version">版本 %1$s (%2$d)</string>
+    <string name="about_module_state">在 LSPosed 中启用本模块，并在「作用域」里勾选需要屏蔽更新的应用。</string>
+</resources>
