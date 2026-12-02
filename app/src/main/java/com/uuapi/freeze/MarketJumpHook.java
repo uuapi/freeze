@@ -79,7 +79,7 @@ final class MarketJumpHook {
     }
 
     private boolean isBlocked(Object argument) {
-        if (!(argument instanceof Intent)) {
+        if (!(argument instanceof Intent) || !Config.BLOCK_STORE_JUMPS) {
             return false;
         }
         Intent intent = (Intent) argument;

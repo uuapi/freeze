@@ -1,7 +1,15 @@
 package com.uuapi.freeze;
 
 /**
- * Compile-time knobs for the module.
+ * The module's switches.
+ *
+ * <p>Each value starts at the compile-time default and can be overridden at runtime from the module
+ * app (see {@link ConfigReader}). They are {@code volatile} because the hooked app may change them
+ * from any thread once the user flips a switch.
+ *
+ * <p>Changing a switch only affects layers installed afterwards: hooks that are already in place
+ * stay, but each layer checks its switch before doing any work, so flipping one takes effect on the
+ * next event without a restart.
  */
 final class Config {
 
@@ -19,14 +27,14 @@ final class Config {
      * <p>The spoofed versionCode alone already defeats every "is the server's version newer?"
      * comparison, so this mainly changes what the user sees: the app's own about / settings screen
      * will show 999.999.999, and apps that upload their versionName to a backend will report an
-     * unknown version. Set this to {@code false} to keep the real versionName visible; update
-     * checks that compare versionName strings against {@code PackageManager} will then no longer
-     * be blocked, but comparisons against {@code BuildConfig.VERSION_NAME} are unaffected.
+     * unknown version. Turn it off to keep the real versionName visible; update checks that compare
+     * versionName strings against {@code PackageManager} will then no longer be blocked, but
+     * comparisons against {@code BuildConfig.VERSION_NAME} are unaffected.
      */
-    static final boolean REPORT_SPOOFED_VERSION_NAME = true;
+    static volatile boolean REPORT_SPOOFED_VERSION_NAME = true;
 
-    /** Clamp "a newer version exists" values found in JSON payloads. */
-    static final boolean JSON_CLAMP = true;
+    /** Clamp "a newer version exists" values found in JSON payloads (library getters). */
+    static volatile boolean JSON_CLAMP = true;
 
     /**
      * Clamp version fields in the raw response text before the app's JSON library parses it.
@@ -35,20 +43,64 @@ final class Config {
      * reflectively and never call a getter. Turn it off if an app verifies a checksum or signature
      * over the response body.
      */
-    static final boolean RESPONSE_CLAMP = true;
+    static volatile boolean RESPONSE_CLAMP = true;
 
     /**
      * Drop intents that jump to this app's own store page ({@code market://details?id=<self>}).
      * This is the only layer that covers forced updates which never compare versions at all.
      */
-    static final boolean BLOCK_STORE_JUMPS = true;
+    static volatile boolean BLOCK_STORE_JUMPS = true;
 
     /**
      * Rewrite the app's own version in outgoing OkHttp requests so the server itself decides that
      * the client is up to date. Turn this off if an app signs its requests including the version.
      */
-    static final boolean REQUEST_REWRITE = true;
+    static volatile boolean REQUEST_REWRITE = true;
 
     private Config() {
+    }
+
+    /**
+     * Applies one switch.
+     *
+     * @return {@code true} when the key was recognised and the value changed
+     */
+    static boolean apply(String key, boolean value) {
+        switch (key) {
+            case ModuleConfig.REQUEST_REWRITE:
+                REQUEST_REWRITE = value;
+                return true;
+            case ModuleConfig.RESPONSE_CLAMP:
+                RESPONSE_CLAMP = value;
+                return true;
+            case ModuleConfig.JSON_CLAMP:
+                JSON_CLAMP = value;
+                return true;
+            case ModuleConfig.BLOCK_STORE_JUMPS:
+                BLOCK_STORE_JUMPS = value;
+                return true;
+            case ModuleConfig.REPORT_SPOOFED_VERSION_NAME:
+                REPORT_SPOOFED_VERSION_NAME = value;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static boolean valueOf(String key) {
+        switch (key) {
+            case ModuleConfig.REQUEST_REWRITE:
+                return REQUEST_REWRITE;
+            case ModuleConfig.RESPONSE_CLAMP:
+                return RESPONSE_CLAMP;
+            case ModuleConfig.JSON_CLAMP:
+                return JSON_CLAMP;
+            case ModuleConfig.BLOCK_STORE_JUMPS:
+                return BLOCK_STORE_JUMPS;
+            case ModuleConfig.REPORT_SPOOFED_VERSION_NAME:
+                return REPORT_SPOOFED_VERSION_NAME;
+            default:
+                return false;
+        }
     }
 }

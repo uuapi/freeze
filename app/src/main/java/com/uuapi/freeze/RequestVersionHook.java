@@ -97,6 +97,11 @@ final class RequestVersionHook {
      * @return the replacement value, or {@code null} when the parameter must stay untouched
      */
     private String rewrite(String name, String value) {
+        // Checked per call, not only at install time: a switch flipped in the module app has to take
+        // effect without force-stopping the app.
+        if (!Config.REQUEST_REWRITE) {
+            return null;
+        }
         return RewriteRules.rewriteRequest(
                 name,
                 value,

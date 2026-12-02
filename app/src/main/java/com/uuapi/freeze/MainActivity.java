@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -11,17 +12,34 @@ import android.widget.TextView;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Information screen. The module has no runtime settings: everything is decided by the LSPosed
- * scope, so the UI explains what the module does and shows what it has actually done.
+ * Information screen plus the module's runtime switches.
  *
- * <p>The status list is written by {@link FreezeProvider} on behalf of the hooked apps, so the user
- * can confirm a layer is active without running {@code adb logcat}.
+ * <p>Which apps are affected is decided entirely by the LSPosed scope, so the only settings here are
+ * the per-layer switches. They are written to a {@link SharedPreferences} file that
+ * {@link FreezeProvider} serves to the hooked processes, which pick them up within a few seconds -
+ * no force stop and no reinstall.
+ *
+ * <p>The status list is written by the provider on behalf of the hooked apps, so the user can
+ * confirm a layer is active without running {@code adb logcat}.
  */
 public class MainActivity extends Activity {
+
+    /** Switch key to label resource, in display order. */
+    private static final Map<String, Integer> SWITCH_LABELS = new LinkedHashMap<>();
+
+    static {
+        SWITCH_LABELS.put(ModuleConfig.REQUEST_REWRITE, R.string.switch_request_rewrite);
+        SWITCH_LABELS.put(ModuleConfig.RESPONSE_CLAMP, R.string.switch_response_clamp);
+        SWITCH_LABELS.put(ModuleConfig.JSON_CLAMP, R.string.switch_json_clamp);
+        SWITCH_LABELS.put(ModuleConfig.BLOCK_STORE_JUMPS, R.string.switch_block_store_jumps);
+        SWITCH_LABELS.put(
+                ModuleConfig.REPORT_SPOOFED_VERSION_NAME, R.string.switch_report_version_name);
+    }
 
     private TextView statusView;
 
@@ -40,23 +58,33 @@ public class MainActivity extends Activity {
         about.setLineSpacing(4 * density, 1f);
         about.setTextIsSelectable(true);
 
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(padding, padding, padding, padding);
+        column.addView(about);
+
+        TextView switchesTitle = new TextView(this);
+        switchesTitle.setText(R.string.switches_title);
+        switchesTitle.setTextSize(15f);
+        switchesTitle.setPadding(0, padding, 0, (int) (4 * density));
+        column.addView(switchesTitle);
+
+        for (Map.Entry<String, Integer> entry : SWITCH_LABELS.entrySet()) {
+            column.addView(createSwitch(entry.getKey(), entry.getValue()));
+        }
+
         Button clear = new Button(this);
         clear.setText(R.string.clear_status);
         clear.setOnClickListener(view -> {
             clearStatus();
             renderStatus();
         });
+        column.addView(clear);
 
         statusView = new TextView(this);
         statusView.setTextSize(12f);
         statusView.setLineSpacing(3 * density, 1f);
         statusView.setTextIsSelectable(true);
-
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(padding, padding, padding, padding);
-        column.addView(about);
-        column.addView(clear);
         column.addView(statusView);
 
         ScrollView scroll = new ScrollView(this);
@@ -70,6 +98,20 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         renderStatus();
+    }
+
+    private CheckBox createSwitch(String key, int labelResource) {
+        CheckBox box = new CheckBox(this);
+        box.setText(labelResource);
+        box.setTextSize(13f);
+        box.setChecked(ModuleConfig.parse(switches().getString(key, null), true));
+        box.setOnCheckedChangeListener((button, checked) ->
+                switches().edit().putString(key, ModuleConfig.format(checked)).apply());
+        return box;
+    }
+
+    private SharedPreferences switches() {
+        return getSharedPreferences(FreezeProvider.SWITCHES, MODE_PRIVATE);
     }
 
     private void clearStatus() {

@@ -97,8 +97,7 @@ final class PackageManagerHook {
         } catch (Throwable ignored) {
             // field is public, but never let a rewrite break the caller
         }
-        if (Config.REPORT_SPOOFED_VERSION_NAME) {
-            try {
+        if (Config.REPORT_SPOOFED_VERSION_NAME) {            try {
                 info.versionName = Config.SPOOF_VERSION_NAME;
             } catch (Throwable ignored) {
                 // see above

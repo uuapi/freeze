@@ -9,27 +9,37 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
- * Receives status events from the processes the module is hooked into, so they can be shown in this
- * app instead of requiring {@code adb logcat}.
+ * Receives status events from the processes the module is hooked into, and serves the module's
+ * runtime switches back to them.
  *
- * <p>Only {@code call("log", ...)} is implemented; {@code query}/{@code insert}/{@code update}/
- * {@code delete} are not, because the data is not a database and the UI reads it in-process.
+ * <p>Only {@code call(...)} is implemented; {@code query}/{@code insert}/{@code update}/
+ * {@code delete} are not, because the data is a small key/value store, not a database.
  *
  * <p>The provider is exported (a hooked app has to be able to reach it) but does not trust the
  * payload: an entry is only stored when the package it claims to be matches the actual calling
  * package, so one app cannot write entries under another app's name. Entries are capped per package
  * and messages are truncated, so the store cannot grow without bound.
+ *
+ * <p>Switches are readable by any caller. They contain no private data and the hooked processes need
+ * them; nothing here can be used to change another app's behaviour.
  */
 public class FreezeProvider extends ContentProvider {
 
-    /** Authority used by {@code StatusReporter}; changing it requires changing both. */
+    /** Authority used by {@code StatusReporter} and {@code ConfigReader}; keep both in sync. */
     static final String AUTHORITY = "com.uuapi.freeze.provider";
 
     /** Preferences file shared by the provider (writes) and the UI (reads). */
     static final String PREFERENCES = "freeze_status";
 
+    /** Preferences file holding the runtime switches, written by the UI. */
+    static final String SWITCHES = "freeze_switches";
+
     private static final String METHOD_LOG = "log";
+    private static final String METHOD_GET_CONFIG = "get_config";
     private static final String EXTRA_PACKAGE = "package";
     private static final String EXTRA_MESSAGE = "message";
 
@@ -44,6 +54,9 @@ public class FreezeProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if (METHOD_GET_CONFIG.equals(method)) {
+            return config();
+        }
         if (!METHOD_LOG.equals(method) || extras == null) {
             return null;
         }
@@ -67,6 +80,26 @@ public class FreezeProvider extends ContentProvider {
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
         return result;
+    }
+
+    private Bundle config() {
+        Context context = getContext();
+        Bundle bundle = new Bundle();
+        Map<String, String> stored = new LinkedHashMap<>();
+        if (context != null) {
+            SharedPreferences preferences =
+                    context.getSharedPreferences(SWITCHES, Context.MODE_PRIVATE);
+            for (String key : ModuleConfig.KEYS) {
+                String value = preferences.getString(key, null);
+                if (value != null) {
+                    stored.put(key, value);
+                }
+            }
+        }
+        for (Map.Entry<String, String> entry : ModuleConfig.resolve(stored).entrySet()) {
+            bundle.putString(entry.getKey(), entry.getValue());
+        }
+        return bundle;
     }
 
     private String callingPackage() {

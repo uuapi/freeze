@@ -8,4 +8,10 @@
     <string name="status_title">Status</string>
     <string name="status_empty">No events yet. Open a scoped app once, then come back.</string>
     <string name="clear_status">Clear status</string>
+    <string name="switches_title">Layers</string>
+    <string name="switch_request_rewrite">Request layer: rewrite the version sent to the server</string>
+    <string name="switch_response_clamp">Response layer: clamp version fields in the JSON body</string>
+    <string name="switch_json_clamp">Data layer: clamp values returned by org.json / Gson / fastjson</string>
+    <string name="switch_block_store_jumps">Jump layer: drop intents that open this app\'s store page</string>
+    <string name="switch_report_version_name">Also report a fake versionName (visible in the app\'s about screen)</string>
 </resources>

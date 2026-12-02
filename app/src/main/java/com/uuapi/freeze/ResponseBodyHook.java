@@ -187,7 +187,7 @@ final class ResponseBodyHook {
     // ------------------------------------------------------------------ rewrite
 
     private String rewrite(String text, String source) {
-        if (text == null || text.isEmpty()) {
+        if (text == null || text.isEmpty() || !Config.RESPONSE_CLAMP) {
             return text;
         }
         String clamped = JsonClamp.clamp(text, target.versionCode(), target.versionName());

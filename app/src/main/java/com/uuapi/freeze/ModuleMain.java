@@ -24,6 +24,12 @@ public class ModuleMain extends XposedModule {
         Target target = new Target(packageName, param.getClassLoader());
         // From here on, every INFO line is also forwarded to the module app's status screen.
         Logs.bindPackage(packageName);
+
+        // Load the user's switches before deciding which layers to install; the compile-time
+        // defaults stay in place if the module app cannot be reached.
+        ConfigReader.refresh();
+        ConfigReader.start();
+
         Logs.info(this, "preparing " + packageName);
 
         // Before any hook exists, so the values are genuine and available to every layer below.

@@ -116,6 +116,9 @@ final class JsonVersionHook {
     }
 
     private Object rewriteGson(String key, Object element) throws Exception {
+        if (!Config.JSON_CLAMP) {
+            return element;
+        }
         if (isTrue(element, "isNumber")) {
             if (!VersionRules.isCodeKey(key)) {
                 return element;
@@ -222,6 +225,11 @@ final class JsonVersionHook {
     }
 
     private Object rewrite(String key, Object value, Class<?> type) {
+        if (!Config.JSON_CLAMP) {
+            // Checked per access, not only at install time, so the module app's switch applies
+            // without force-stopping the hooked app.
+            return value;
+        }
         if (type == int.class || type == Integer.class) {
             if (!(value instanceof Number) || !VersionRules.isCodeKey(key)) {
                 return value;

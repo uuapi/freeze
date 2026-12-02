@@ -15,7 +15,7 @@
 | 响应体压制 | 在 JSON 解析**之前**改写响应文本，覆盖 `Gson.fromJson` / `parseObject` 这类反射绑定字段的写法 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
-| 零配置 | 没有开关和设置页，完全由 LSPosed 的「作用域」决定对哪些应用生效 |
+| 零配置 | 作用域由 LSPosed 决定；五层拦截各有开关，可在模块界面里随时关掉，不用重新编译 |
 | 状态可查 | 拦截记录会回传到模块应用，在模块界面里直接看，不需要 `adb logcat` |
 
 ## 原理
@@ -49,7 +49,7 @@ if (serverLatest > info.versionCode) showUpdateDialog();
 hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getInstalledPackages*` 方法，
 当返回的 `PackageInfo` 属于被作用域的包名时，把 `versionCode` 改成 `999999999`（原始版本号更大则改成
 `Integer.MAX_VALUE`）、`versionName` 改成 `999.999.999`、`longVersionCode` 同步修改。
-`versionName` 的伪装可以用 `Config.REPORT_SPOOFED_VERSION_NAME` 关掉，只伪装 `versionCode`。
+`versionName` 的伪装可以在模块应用里关掉（「伪装 versionName」开关），只伪装 `versionCode`。
 
 ### 3）数据层：对付写死在代码里的版本号
 
@@ -194,9 +194,11 @@ app/src/main/
 │   ├── Logs.java                # 日志封装（INFO 同时回传到模块应用）
 │   ├── StatusReporter.java      # 把状态事件异步回传给模块应用
 │   ├── StatusLog.java           # 纯函数：状态记录的编码 / 截断（可单测）
+│   ├── ModuleConfig.java        # 纯函数：开关的命名 / 解析 / 默认值（可单测）
+│   ├── ConfigReader.java        # 目标进程侧：从模块应用读回开关
 │   ├── FreezeProvider.java      # 模块应用侧的接收端（ContentProvider#call）
-│   ├── Config.java              # 常量开关
-│   └── MainActivity.java        # 说明页 + 状态列表
+│   ├── Config.java              # 开关的当前值
+│   └── MainActivity.java        # 说明页 + 开关 + 状态列表
 └── resources/META-INF/xposed/
     ├── java_init.list           # 现代 API 的入口声明
     └── module.prop              # minApiVersion / targetApiVersion
@@ -212,6 +214,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
 ├── JsonClampTest.java           # JSON 文本改写（含格式保留 / 畸形输入）的单测
 ├── StatusLogTest.java           # 状态记录编码与截断的单测
+├── ModuleConfigTest.java        # 开关解析与默认值的单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -232,17 +235,32 @@ keystore.properties.example      # 本地签名配置模板
 | 同上 | CI 拆分（PR 跑测试 / 主干构建发布）、wrapper 校验、并发分组、签名密钥「全有或全无」 | 采纳（`test.yml` + `build.yml`） |
 | 同上 | `keystore.properties.example`、自适应图标、默认英文 + `values-zh-rCN` | 采纳 |
 | 同上 | DexKit 动态定位混淆方法 + 按已安装版本号缓存结果 | 未采纳：本模块拦截的都是稳定的公开 API，不需要扫 APK |
-| [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | 作用域交给 LSPosed、模块自身只做说明页；配置走「模块应用写、目标进程读」的通道 | 部分采纳：说明页保留，运行时开关暂缓（见下） |
+| [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | 作用域交给 LSPosed、模块自身只做说明页；配置走「模块应用写、目标进程读」的通道 | 采纳（`FreezeProvider` + `ConfigReader`） |
 | 同上 | issue 模板、多语言 README、模板化的作用域配置 | 未采纳：模块没有需要模板化的配置 |
 
-运行时开关（像 PlayVersionSpoofer 那样在模块界面里关掉某一层，而不是改代码重编译）需要把配置从模块应用
-传到目标进程。libxposed 提供了 `getRemotePreferences()`，但**写入侧**依赖框架与模块应用之间的私有约定，
-本项目没有实证验证，因此先保留 `Config` 里的编译期开关，等确认后再改。
+运行时开关用的是 **`ContentProvider#call`** 这条可验证的通道（模块应用侧实现 `FreezeProvider`，目标进程用
+`ConfigReader` 每 15 秒拉一次），而不是 libxposed 的 `getRemotePreferences()`：后者的**写入侧**依赖框架与
+模块应用之间的私有约定，无法在本地验证，写错了只会静默失效。
+
+## 开关
+
+打开模块应用即可看到「拦截层」五个开关，改动后**几秒内**对已运行的作用域应用生效，不需要强制停止或重装：
+
+| 开关 | 关掉之后的后果 |
+| --- | --- |
+| 请求层 | 服务端收不到"已是最新"的版本号，靠服务端判断的更新检测恢复 |
+| 响应体层 | `Gson.fromJson` / `parseObject` 这类 POJO 绑定不再被压低（数据层仍然生效） |
+| 数据层 | `org.json` / Gson / fastjson 的 getter 取值不再被压低 |
+| 跳转层 | 强制跳商店的 Intent 不再被丢弃 |
+| 伪装 versionName | 只伪装 `versionCode`，应用「关于」页显示真实版本名 |
+
+开关存在模块应用的 `SharedPreferences` 里，目标进程通过 `ContentProvider#call` 每 15 秒拉一次。
+读取失败时保留**编译期默认值**，所以模块绝不会因为读不到配置而变得更好或更坏。
 
 ## 已知限制
 
 - **关于页会显示假版本**：`versionName` 默认被报告成 `999.999.999`，App 自己的「关于 / 设置」页会照实显示它。
-  把 `Config.REPORT_SPOOFED_VERSION_NAME` 改成 `false` 就只伪装 `versionCode`（更新判断照样失效，
+  关掉「伪装 versionName」开关就只伪装 `versionCode`（更新判断照样失效，
   因为 `versionCode` 已经是极大值）；代价是那些拿 `versionName` 跟服务端比的应用不再被拦截。
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
@@ -255,12 +273,12 @@ keystore.properties.example      # 本地签名配置模板
   `IPackageManager` binder 的调用不在覆盖范围内。
 - **跳转拦截是静默的**：被拦掉的 Intent 直接当作「已启动」，调用方不会收到异常或结果。
   如果某个应用在跳转后等待 `startActivityForResult` 的回调，可能走不到后续逻辑；
-  遇到这种情况把 `Config.BLOCK_STORE_JUMPS` 改成 `false` 重新编译即可。
+  遇到这种情况关掉「跳转层」开关即可。
   只拦截 `market://` / `samsungapps://` / `play.google.com` 上**本包名**的详情页，
   指向别的应用或其它 scheme 的链接不受影响。
 - **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），本地无法屏蔽。
 - **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效；如果应用对请求整体签名（含版本参数），
-  请求层改写会导致验签失败，此时把 `Config.REQUEST_REWRITE` 改为 `false` 重新编译。
+  请求层改写会导致验签失败，此时关掉「请求层」开关。
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
 - **功能开关**：少数应用会把 `versionCode` 当功能开关用（如 `if (versionCode >= 500)`），伪装后可能出现显示异常；取消勾选即可恢复。
 - **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（请求层与数据层仍然有效）。
@@ -268,11 +286,13 @@ keystore.properties.example      # 本地签名配置模板
   都不经过 `okhttp3.ResponseBody`；`charStream()` 还需要 `Content-Type` 含 `json` 且 `Content-Length` 已知，
   chunked 响应（长度未知）不会被缓冲。
 - **响应体层会改动业务数据**：如果应用对响应体做校验和 / 签名验证，改写会导致校验失败；
-  把 `Config.RESPONSE_CLAMP` 改成 `false` 重新编译即可关闭这一层（其余层不受影响）。
+  关掉「响应体层」开关即可（其余层不受影响）。
 - **状态回传依赖模块应用可达**：`FreezeProvider` 是 exported 的（作用域内的应用必须能访问），
   但它只接受「声称的包名 == 实际调用者包名」的记录，因此别的应用无法冒用别人的名字写日志；
   如果模块应用被停用，回传会静默失败，logcat 仍然正常。
-- **JSON 层风险**：把 `version` 这类通用字段纳入匹配是为了覆盖更多应用，个别应用若用它表示配置版本，可能被压回本机版本号；如需关闭，把 `Config.JSON_CLAMP` 改为 `false` 重新编译即可。
+- **开关有 15 秒延迟**：目标进程定时拉取配置，刚改完开关时可能还有一两个请求按旧值处理；
+  强制停止并重开应用可立即生效。
+- **JSON 层风险**：把 `version` 这类通用字段纳入匹配是为了覆盖更多应用，个别应用若用它表示配置版本，可能被压回本机版本号；关掉「数据层」开关即可。
 
 ## 调试
 

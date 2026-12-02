@@ -8,4 +8,10 @@
     <string name="status_title">状态</string>
     <string name="status_empty">还没有记录。打开一次作用域内的应用，再回到这里。</string>
     <string name="clear_status">清空状态</string>
+    <string name="switches_title">拦截层</string>
+    <string name="switch_request_rewrite">请求层：改写发给服务端的版本号</string>
+    <string name="switch_response_clamp">响应体层：压低 JSON 响应里的版本字段</string>
+    <string name="switch_json_clamp">数据层：压低 org.json / Gson / fastjson 的取值</string>
+    <string name="switch_block_store_jumps">跳转层：丢弃跳转到本应用商店页的 Intent</string>
+    <string name="switch_report_version_name">同时伪装 versionName（会显示在应用的「关于」页）</string>
 </resources>
