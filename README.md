@@ -12,6 +12,7 @@
 | --- | --- |
 | 请求层改写 | 把请求头 / URL 参数里等于本机版本的版本号换成极大值，让**服务端自己**判定「已是最新」 |
 | 版本号伪装 | 拦截 `PackageManager` 对**自身包名**的查询，把 `versionCode` / `versionName` 报告成极大值 |
+| 响应体压制 | 在 JSON 解析**之前**改写响应文本，覆盖 `Gson.fromJson` / `parseObject` 这类反射绑定字段的写法 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
 | 零配置 | 没有开关和设置页，完全由 LSPosed 的「作用域」决定对哪些应用生效 |
@@ -19,7 +20,7 @@
 
 ## 原理
 
-应用的「检查更新」有四种常见写法，模块从四个位置分别拦截。
+应用的「检查更新」有五种常见写法，模块从五个位置分别拦截。
 
 ### 1）请求层：让服务端自己说「你已是最新」
 
@@ -59,7 +60,30 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 
 只在「值比本机新」时才替换，因此配置项、接口版本号等无关字段不会被误伤。
 
-### 4）跳转层：拦掉「直接跳商店」
+### 4）响应体层：在解析之前改文本
+
+上一层的局限很明显：`new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)`
+是反射绑定字段，根本不经过任何 getter，拦不住；Moshi、kotlinx.serialization 同理。
+
+但它们读的是**同一份响应文本**。模块改为 hook `okhttp3.ResponseBody` 的三个读取入口：
+
+| 方法 | 覆盖的调用方 |
+| --- | --- |
+| `string()` | 手写解析、`JSONObject(text)`、`JSON.parseObject(text)` |
+| `bytes()` | 先取字节再解码的写法 |
+| `charStream()` | **Retrofit 的各个 Converter**（`GsonConverterFactory` 等） |
+
+拿到文本后用 `JsonClamp` 做一次**真正的 JSON 解析**（不是正则），把「比本机新」的版本字段压回本机版本，
+其余字节原样保留。因此一次就能覆盖 Gson / fastjson / Moshi / kotlinx / 甚至模块不认识的解析器。
+
+三条边界，都是刻意设计的：
+
+- 只有**看起来是 JSON** 的文本才处理，图片、HTML、protobuf 原样返回；
+- `charStream()` 只在 `Content-Type` 含 `json` 且 `Content-Length` 已知且 ≤ 256 KiB 时才缓冲
+  —— 绝不把一次下载读进内存；读超预算时用 `PrefixedReader` 把原文原样接回去；
+- 解析失败（非法 JSON、非单个文档、超过 1 MiB）一律返回原文，**宁可不生效也不破坏响应**。
+
+### 5）跳转层：拦掉「直接跳商店」
 
 不少强制更新根本不做版本比较：
 
@@ -68,7 +92,8 @@ startActivity(new Intent(Intent.ACTION_VIEW,
         Uri.parse("market://details?id=" + getPackageName())));
 ```
 
-这种跳转和前两层完全无关。模块 hook `Activity` / `ContextWrapper` 的 `startActivity*`，
+这种跳转和前面几层完全无关。模块 hook `Activity` / `ContextWrapper` 的 `startActivity*`
+（含带 `Bundle` 的重载，`startActivity(intent, options)` 不会走 `startActivity(intent)`），
 当 Intent 的 data 恰好是**本应用自己**的商店详情页（`market://`、`samsungapps://`、`play.google.com`，
 且 `id` 参数等于本包名）时直接丢弃，客户端不会看到商店页。
 
@@ -156,7 +181,9 @@ app/src/main/
 │   ├── ModuleMain.java          # 模块入口，实现 XposedModule
 │   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
 │   ├── PackageManagerHook.java  # 版本号伪装
-│   ├── JsonVersionHook.java     # JSON 版本字段压制
+│   ├── JsonVersionHook.java     # JSON 版本字段压制（库的 getter）
+│   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
+│   ├── ResponseBodyHook.java    # 在解析前改写 OkHttp 响应体
 │   ├── MarketJumpHook.java      # 强制跳商店的 Intent 拦截
 │   ├── RewriteRules.java        # 纯函数：是否改写 / 是否拦截（可单测）
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
@@ -179,6 +206,7 @@ app/src/main/res/
 app/src/test/java/com/uuapi/freeze/
 ├── VersionRulesTest.java        # 字段名匹配 / 版本比较的单测
 ├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
+├── JsonClampTest.java           # JSON 文本改写（含格式保留 / 畸形输入）的单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -213,7 +241,7 @@ keystore.properties.example      # 本地签名配置模板
   因为 `versionCode` 已经是极大值）；代价是那些拿 `versionName` 跟服务端比的应用不再被拦截。
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
-  根本不经过这些 getter，因此拦不住。
+  根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 4）。
 - **请求层只覆盖 OkHttp 的 header 与 query**：请求体里的 `{"version":"1.2.0"}`、`User-Agent: App/1.2.0`、
   `HttpURLConnection` / Cronet / WebView 里的 H5 更新页都不在覆盖范围内；OkHttp 被 relocate
   （改包名）的应用也拦不到。
@@ -231,6 +259,11 @@ keystore.properties.example      # 本地签名配置模板
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
 - **功能开关**：少数应用会把 `versionCode` 当功能开关用（如 `if (versionCode >= 500)`），伪装后可能出现显示异常；取消勾选即可恢复。
 - **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（请求层与数据层仍然有效）。
+- **响应体层只覆盖 OkHttp**：`HttpURLConnection`、Cronet、WebView 里的 H5 更新页、以及走原生库的请求
+  都不经过 `okhttp3.ResponseBody`；`charStream()` 还需要 `Content-Type` 含 `json` 且 `Content-Length` 已知，
+  chunked 响应（长度未知）不会被缓冲。
+- **响应体层会改动业务数据**：如果应用对响应体做校验和 / 签名验证，改写会导致校验失败；
+  把 `Config.RESPONSE_CLAMP` 改成 `false` 重新编译即可关闭这一层（其余层不受影响）。
 - **JSON 层风险**：把 `version` 这类通用字段纳入匹配是为了覆盖更多应用，个别应用若用它表示配置版本，可能被压回本机版本号；如需关闭，把 `Config.JSON_CLAMP` 改为 `false` 重新编译即可。
 
 ## 调试
@@ -247,10 +280,12 @@ I Freeze: installed version is 1200 (1.2.0)
 I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
 I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
-I Freeze: store jump blocking ready (4 methods)
-I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
 I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
+I Freeze: response clamp ready (3 methods)
+I Freeze: store jump blocking ready (5 methods)
+I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
+I Freeze: response clamp (string): 7 chars of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
 ```
 
@@ -258,9 +293,11 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 
 | 日志 | 含义 |
 | --- | --- |
-| `installed version unknown, will learn it from PackageManager on first use` | 装 hook 前读不到真实版本，数据层与请求层要等 App 自己查一次 `PackageManager` 之后才生效 |
-| `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层对它无效 |
+| `installed version unknown, will learn it from PackageManager on first use` | 装 hook 前读不到真实版本，数据层 / 响应体层 / 请求层要等 App 自己查一次 `PackageManager` 之后才生效 |
+| `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
+| `response clamp (string/bytes/charStream): N chars ...` | 响应体层生效，N 是被压低的总字符数；`charStream` 说明命中了 Retrofit 的 Converter |
+| `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |
 | `blocked forced update jump: ...` | 拦到了一次强制跳商店；这条出现说明前几层没拦住、跳转层兜住了 |
 | `store jump blocking unavailable` | 该 ROM 的 `Activity` / `ContextWrapper` 结构异常，跳转层未生效（其余层不受影响） |
 | 完全没有 `preparing ...` | 模块没被注入，检查 LSPosed 里的作用域勾选 |

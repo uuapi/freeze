@@ -29,6 +29,15 @@ final class Config {
     static final boolean JSON_CLAMP = true;
 
     /**
+     * Clamp version fields in the raw response text before the app's JSON library parses it.
+     *
+     * <p>This is what reaches {@code Gson.fromJson(json, Bean.class)} and friends, which bind fields
+     * reflectively and never call a getter. Turn it off if an app verifies a checksum or signature
+     * over the response body.
+     */
+    static final boolean RESPONSE_CLAMP = true;
+
+    /**
      * Drop intents that jump to this app's own store page ({@code market://details?id=<self>}).
      * This is the only layer that covers forced updates which never compare versions at all.
      */

@@ -1,6 +1,7 @@
 package com.uuapi.freeze;
 
 import android.content.Intent;
+import android.os.Bundle;
 
 import java.lang.reflect.Method;
 
@@ -33,11 +34,19 @@ final class MarketJumpHook {
         ClassLoader loader = target.classLoader;
         int hooked = 0;
         // Activity covers the common case; ContextWrapper covers Application / Service contexts,
-        // such as an update check that runs in a background service.
-        hooked += hook(loader, "android.app.Activity", "startActivity");
-        hooked += hook(loader, "android.app.Activity", "startActivityForResult", int.class);
-        hooked += hook(loader, "android.content.ContextWrapper", "startActivity");
-        hooked += hook(loader, "android.content.ContextWrapper", "startActivityForResult", int.class);
+        // such as an update check that runs in a background service. Both the plain and the
+        // Bundle (options) overloads are needed: startActivity(intent, options) does not route
+        // through startActivity(intent).
+        hooked += hook(loader, "android.app.Activity", "startActivity", Intent.class);
+        hooked += hook(loader, "android.app.Activity", "startActivity", Intent.class, Bundle.class);
+        hooked += hook(loader, "android.app.Activity", "startActivityForResult", Intent.class, int.class);
+        hooked += hook(loader, "android.app.Activity", "startActivityForResult",
+                Intent.class, int.class, Bundle.class);
+        hooked += hook(loader, "android.content.ContextWrapper", "startActivity", Intent.class);
+        hooked += hook(loader, "android.content.ContextWrapper", "startActivity",
+                Intent.class, Bundle.class);
+        hooked += hook(loader, "android.content.ContextWrapper", "startActivityForResult",
+                Intent.class, int.class);
 
         if (hooked > 0) {
             Logs.info(xposed, "store jump blocking ready (" + hooked + " methods)");
@@ -46,16 +55,12 @@ final class MarketJumpHook {
         }
     }
 
-    private int hook(ClassLoader loader, String className, String methodName, Class<?>... extra) {
+    private int hook(ClassLoader loader, String className, String methodName, Class<?>... signature) {
         Class<?> owner = Reflect.findClass(loader, className);
         if (owner == null) {
             return 0;
         }
-        Class<?>[] signature = new Class<?>[extra.length + 1];
-        signature[0] = Intent.class;
-        System.arraycopy(extra, 0, signature, 1, extra.length);
-
-        Method method = Reflect.findMethod(owner, methodName, signature);
+        Method method = Reflect.findPublicMethod(owner, methodName, signature);
         if (method == null) {
             return 0;
         }

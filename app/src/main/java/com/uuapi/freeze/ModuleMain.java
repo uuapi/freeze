@@ -53,6 +53,14 @@ public class ModuleMain extends XposedModule {
             }
         }
 
+        if (Config.RESPONSE_CLAMP) {
+            try {
+                new ResponseBodyHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "response clamp installation failed", throwable);
+            }
+        }
+
         if (Config.BLOCK_STORE_JUMPS) {
             try {
                 new MarketJumpHook(this, target).install();
