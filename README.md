@@ -44,6 +44,10 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 精确匹配永远不会命中。模块只替换以 `/` 开头、且后面紧跟分隔符的那一段，因此
 `MyApp/1.2.0-beta` 这种带后缀的写法不会被改坏。
 
+用 `HttpURLConnection` 的应用同样覆盖：hook `java.net.URLConnection` 的
+`setRequestProperty` / `addRequestProperty`（`HttpURLConnection` 不重写这两个方法），
+规则与 OkHttp 的 header 完全一致。
+
 ### 2）请求体层：请求头拦不到的那一半
 
 越来越多的应用不再把版本放在 header，而是 POST 一个 JSON 体：
@@ -201,6 +205,7 @@ app/src/main/
 │   ├── ModuleMain.java          # 模块入口，实现 XposedModule
 │   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
 │   ├── RequestBodyHook.java     # JSON 请求体里的版本号改写
+│   ├── HttpUrlConnectionHook.java # HttpURLConnection 的 header 改写
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制（库的 getter）
 │   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
@@ -237,6 +242,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── JsonRaiseTest.java           # 请求体方向的版本抬高单测
 ├── StatusLogTest.java           # 状态记录编码与截断的单测
 ├── ModuleConfigTest.java        # 开关解析与默认值的单测
+├── ModuleMetadataTest.java      # module.prop / java_init.list 的一致性单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -288,10 +294,11 @@ keystore.properties.example      # 本地签名配置模板
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
-- **请求层只覆盖 OkHttp**：header（含 `User-Agent`）、URL 参数与 `RequestBody.create(MediaType, String)`
-  都覆盖了；`MultipartBody` / `FormBody`、以及 `HttpURLConnection` / Cronet / WebView 里的 H5 更新页
-  不在范围内；OkHttp 被 relocate（改包名）的应用也拦不到。
-  自己 `writeTo()` 拼 body 的自定义 `RequestBody` 子类同样拦不到。
+- **请求层覆盖 OkHttp 与 HttpURLConnection**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
+  `RequestBody.create(MediaType, String)`，以及 `HttpURLConnection` 的 header 都覆盖了。
+  仍未覆盖：`MultipartBody` / `FormBody`、`HttpURLConnection` 的请求体（它直接写进
+  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、`Cronet`、WebView 里的 H5 更新页；
+  OkHttp 被 relocate（改包名）的应用也拦不到。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
   `IPackageManager` binder 的调用不在覆盖范围内。
@@ -337,6 +344,7 @@ I Freeze: installed version is 1200 (1.2.0)
 I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
 I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
+I Freeze: http url connection rewrite ready (2 methods)
 I Freeze: request body rewrite ready
 I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
@@ -356,6 +364,7 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 | `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层、请求体层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
+| `http header <name>: ... -> ...` | `HttpURLConnection` 的 header 被改写；这条出现说明该应用不走 OkHttp |
 | `request body rewrite inactive: okhttp3 ...` | 该 App 不用 OkHttp，请求体层无效 |
 | `response clamp (string/bytes/charStream): N chars ...` | 响应体层生效，N 是被压低的总字符数；`charStream` 说明命中了 Retrofit 的 Converter |
 | `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |

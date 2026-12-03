@@ -103,24 +103,12 @@ final class RequestVersionHook {
         if (!Config.REQUEST_REWRITE) {
             return null;
         }
-        String spoofCode = String.valueOf(target.spoofedVersionCode());
-        String exact = RewriteRules.rewriteRequest(
+        return RewriteRules.rewriteHeader(
                 name,
                 value,
                 target.versionName(),
                 target.versionCode(),
                 Config.SPOOF_VERSION_NAME,
-                spoofCode);
-        if (exact != null) {
-            return exact;
-        }
-        // A user agent embeds the version rather than being it, so it needs its own rule.
-        return RewriteRules.rewriteUserAgent(
-                name,
-                value,
-                target.versionName(),
-                target.versionCode(),
-                Config.SPOOF_VERSION_NAME,
-                spoofCode);
+                String.valueOf(target.spoofedVersionCode()));
     }
 }

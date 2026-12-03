@@ -19,6 +19,26 @@ final class RewriteRules {
     private static final String USER_AGENT = "useragent";
 
     /**
+     * The full header rule: an exact version value first (cheap), then the embedded form used by
+     * {@code User-Agent}.
+     *
+     * @return the replacement value, or {@code null} when the header must stay untouched
+     */
+    static String rewriteHeader(
+            String name,
+            String value,
+            String installedName,
+            int installedCode,
+            String spoofName,
+            String spoofCode) {
+        String exact = rewriteRequest(name, value, installedName, installedCode, spoofName, spoofCode);
+        if (exact != null) {
+            return exact;
+        }
+        return rewriteUserAgent(name, value, installedName, installedCode, spoofName, spoofCode);
+    }
+
+    /**
      * Rewrites the version inside a {@code User-Agent} header.
      *
      * <p>A user agent embeds the version rather than being it - {@code MyApp/1.2.0 (Linux; Android

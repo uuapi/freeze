@@ -51,6 +51,11 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "request version rewrite installation failed", throwable);
             }
+            try {
+                new HttpUrlConnectionHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "http url connection rewrite installation failed", throwable);
+            }
         }
 
         if (Config.REQUEST_BODY_REWRITE) {
