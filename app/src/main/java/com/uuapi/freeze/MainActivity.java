@@ -34,6 +34,7 @@ public class MainActivity extends Activity {
 
     static {
         SWITCH_LABELS.put(ModuleConfig.REQUEST_REWRITE, R.string.switch_request_rewrite);
+        SWITCH_LABELS.put(ModuleConfig.REQUEST_BODY_REWRITE, R.string.switch_request_body_rewrite);
         SWITCH_LABELS.put(ModuleConfig.RESPONSE_CLAMP, R.string.switch_response_clamp);
         SWITCH_LABELS.put(ModuleConfig.JSON_CLAMP, R.string.switch_json_clamp);
         SWITCH_LABELS.put(ModuleConfig.BLOCK_STORE_JUMPS, R.string.switch_block_store_jumps);

@@ -57,6 +57,13 @@ final class Config {
      */
     static volatile boolean REQUEST_REWRITE = true;
 
+    /**
+     * Rewrite the app's own version inside JSON request bodies, the counterpart of
+     * {@link #RESPONSE_CLAMP}. Only a value that is exactly the installed version is raised, so an
+     * API revision such as {@code {"version":2}} keeps its meaning.
+     */
+    static volatile boolean REQUEST_BODY_REWRITE = true;
+
     private Config() {
     }
 
@@ -69,6 +76,9 @@ final class Config {
         switch (key) {
             case ModuleConfig.REQUEST_REWRITE:
                 REQUEST_REWRITE = value;
+                return true;
+            case ModuleConfig.REQUEST_BODY_REWRITE:
+                REQUEST_BODY_REWRITE = value;
                 return true;
             case ModuleConfig.RESPONSE_CLAMP:
                 RESPONSE_CLAMP = value;
@@ -91,6 +101,8 @@ final class Config {
         switch (key) {
             case ModuleConfig.REQUEST_REWRITE:
                 return REQUEST_REWRITE;
+            case ModuleConfig.REQUEST_BODY_REWRITE:
+                return REQUEST_BODY_REWRITE;
             case ModuleConfig.RESPONSE_CLAMP:
                 return RESPONSE_CLAMP;
             case ModuleConfig.JSON_CLAMP:

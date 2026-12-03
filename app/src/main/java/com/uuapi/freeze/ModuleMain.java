@@ -53,6 +53,14 @@ public class ModuleMain extends XposedModule {
             }
         }
 
+        if (Config.REQUEST_BODY_REWRITE) {
+            try {
+                new RequestBodyHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "request body rewrite installation failed", throwable);
+            }
+        }
+
         if (Config.JSON_CLAMP) {
             try {
                 new JsonVersionHook(this, target).install();

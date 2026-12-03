@@ -17,6 +17,7 @@ import java.util.Map;
 final class ModuleConfig {
 
     static final String REQUEST_REWRITE = "request_rewrite";
+    static final String REQUEST_BODY_REWRITE = "request_body_rewrite";
     static final String JSON_CLAMP = "json_clamp";
     static final String RESPONSE_CLAMP = "response_clamp";
     static final String BLOCK_STORE_JUMPS = "block_store_jumps";
@@ -25,6 +26,7 @@ final class ModuleConfig {
     /** Every switch, in the order the UI shows them. */
     static final String[] KEYS = {
             REQUEST_REWRITE,
+            REQUEST_BODY_REWRITE,
             RESPONSE_CLAMP,
             JSON_CLAMP,
             BLOCK_STORE_JUMPS,

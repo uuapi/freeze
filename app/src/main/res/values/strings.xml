@@ -10,6 +10,7 @@
     <string name="clear_status">Clear status</string>
     <string name="switches_title">Layers</string>
     <string name="switch_request_rewrite">Request layer: rewrite the version sent to the server</string>
+    <string name="switch_request_body_rewrite">Request body: rewrite the version inside a JSON body</string>
     <string name="switch_response_clamp">Response layer: clamp version fields in the JSON body</string>
     <string name="switch_json_clamp">Data layer: clamp values returned by org.json / Gson / fastjson</string>
     <string name="switch_block_store_jumps">Jump layer: drop intents that open this app\'s store page</string>

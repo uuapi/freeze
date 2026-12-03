@@ -11,16 +11,17 @@
 | 能力 | 说明 |
 | --- | --- |
 | 请求层改写 | 把请求头 / URL 参数里等于本机版本的版本号换成极大值，让**服务端自己**判定「已是最新」 |
+| 请求体改写 | 在 JSON 请求体发出去之前，把其中的本机版本号换成极大值 |
 | 版本号伪装 | 拦截 `PackageManager` 对**自身包名**的查询，把 `versionCode` / `versionName` 报告成极大值 |
 | 响应体压制 | 在 JSON 解析**之前**改写响应文本，覆盖 `Gson.fromJson` / `parseObject` 这类反射绑定字段的写法 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
-| 零配置 | 作用域由 LSPosed 决定；五层拦截各有开关，可在模块界面里随时关掉，不用重新编译 |
+| 零配置 | 作用域由 LSPosed 决定；各层拦截各有开关，可在模块界面里随时关掉，不用重新编译 |
 | 状态可查 | 拦截记录会回传到模块应用，在模块界面里直接看，不需要 `adb logcat` |
 
 ## 原理
 
-应用的「检查更新」有五种常见写法，模块从五个位置分别拦截。
+应用的「检查更新」有六种常见写法，模块从六个位置分别拦截。
 
 ### 1）请求层：让服务端自己说「你已是最新」
 
@@ -39,7 +40,22 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 但含 `api` / `sdk` / `schema` / `protocol` / `min` / `max` / `target` 等词的参数会被排除
 （`api_version`、`minVersion` 改写后会变成"声称自己支持更高版本"，风险大于收益）。
 
-### 2）系统层：让本地比较永远不成立
+### 2）请求体层：请求头拦不到的那一半
+
+越来越多的应用不再把版本放在 header，而是 POST 一个 JSON 体：
+
+```json
+{"versionCode": 1200, "channel": "beta", "device": "..."}
+```
+
+这种请求在旧版本里是漏的——header 改得再干净，服务端从 body 里读到的仍是真实版本。模块 hook
+`okhttp3.RequestBody.create(MediaType, String)`（OkHttp 3/4 都是这个签名，`String.toRequestBody()`
+扩展也走它），在**发出之前**用 `JsonClamp.raise` 改写 body 文本。
+
+方向和响应体层相反：响应体是「比我新就压低」，请求体是「**恰好等于本机版本**就抬高」。
+这条同样保守——`{"version":2}` 表示接口版本，不等于本机版本，原样放过。
+
+### 3）系统层：让本地比较永远不成立
 
 ```java
 PackageInfo info = pm.getPackageInfo(getPackageName(), 0);
@@ -51,7 +67,7 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 `Integer.MAX_VALUE`）、`versionName` 改成 `999.999.999`、`longVersionCode` 同步修改。
 `versionName` 的伪装可以在模块应用里关掉（「伪装 versionName」开关），只伪装 `versionCode`。
 
-### 3）数据层：对付写死在代码里的版本号
+### 4）数据层：对付写死在代码里的版本号
 
 把版本号编译进代码（`BuildConfig.VERSION_CODE`）再和服务器返回值比较的写法，常量已经被内联进字节码，
 改不了。模块改为在**解析响应**时下手：hook 常见 JSON 库的取值方法，当 key 明确表示版本
@@ -60,7 +76,7 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 
 只在「值比本机新」时才替换，因此配置项、接口版本号等无关字段不会被误伤。
 
-### 4）响应体层：在解析之前改文本
+### 5）响应体层：在解析之前改文本
 
 上一层的局限很明显：`new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)`
 是反射绑定字段，根本不经过任何 getter，拦不住；Moshi、kotlinx.serialization 同理。
@@ -83,7 +99,7 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
   —— 绝不把一次下载读进内存；读超预算时用 `PrefixedReader` 把原文原样接回去；
 - 解析失败（非法 JSON、非单个文档、超过 1 MiB）一律返回原文，**宁可不生效也不破坏响应**。
 
-### 5）跳转层：拦掉「直接跳商店」
+### 6）跳转层：拦掉「直接跳商店」
 
 不少强制更新根本不做版本比较：
 
@@ -180,6 +196,7 @@ app/src/main/
 ├── java/com/uuapi/freeze/
 │   ├── ModuleMain.java          # 模块入口，实现 XposedModule
 │   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
+│   ├── RequestBodyHook.java     # JSON 请求体里的版本号改写
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制（库的 getter）
 │   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
@@ -213,6 +230,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── VersionRulesTest.java        # 字段名匹配 / 版本比较的单测
 ├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
 ├── JsonClampTest.java           # JSON 文本改写（含格式保留 / 畸形输入）的单测
+├── JsonRaiseTest.java           # 请求体方向的版本抬高单测
 ├── StatusLogTest.java           # 状态记录编码与截断的单测
 ├── ModuleConfigTest.java        # 开关解析与默认值的单测
 └── TargetTest.java              # 版本状态机的单测
@@ -244,11 +262,12 @@ keystore.properties.example      # 本地签名配置模板
 
 ## 开关
 
-打开模块应用即可看到「拦截层」五个开关，改动后**几秒内**对已运行的作用域应用生效，不需要强制停止或重装：
+打开模块应用即可看到「拦截层」六个开关，改动后**几秒内**对已运行的作用域应用生效，不需要强制停止或重装：
 
 | 开关 | 关掉之后的后果 |
 | --- | --- |
 | 请求层 | 服务端收不到"已是最新"的版本号，靠服务端判断的更新检测恢复 |
+| 请求体 | JSON 请求体里的版本号保持真实值（只影响 POST JSON 的应用） |
 | 响应体层 | `Gson.fromJson` / `parseObject` 这类 POJO 绑定不再被压低（数据层仍然生效） |
 | 数据层 | `org.json` / Gson / fastjson 的 getter 取值不再被压低 |
 | 跳转层 | 强制跳商店的 Intent 不再被丢弃 |
@@ -264,10 +283,11 @@ keystore.properties.example      # 本地签名配置模板
   因为 `versionCode` 已经是极大值）；代价是那些拿 `versionName` 跟服务端比的应用不再被拦截。
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
-  根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 4）。
-- **请求层只覆盖 OkHttp 的 header 与 query**：请求体里的 `{"version":"1.2.0"}`、`User-Agent: App/1.2.0`、
-  `HttpURLConnection` / Cronet / WebView 里的 H5 更新页都不在覆盖范围内；OkHttp 被 relocate
-  （改包名）的应用也拦不到。
+  根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
+- **请求层只覆盖 OkHttp**：header、URL 参数与 `RequestBody.create(MediaType, String)` 都覆盖了；
+  `User-Agent: App/1.2.0`、`MultipartBody` / `FormBody`、以及 `HttpURLConnection` / Cronet / WebView
+  里的 H5 更新页不在范围内；OkHttp 被 relocate（改包名）的应用也拦不到。
+  自己 `writeTo()` 拼 body 的自定义 `RequestBody` 子类同样拦不到。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
   `IPackageManager` binder 的调用不在覆盖范围内。
@@ -313,11 +333,13 @@ I Freeze: installed version is 1200 (1.2.0)
 I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
 I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
+I Freeze: request body rewrite ready
 I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
 I Freeze: response clamp ready (3 methods)
 I Freeze: store jump blocking ready (5 methods)
 I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
+I Freeze: request body version raised
 I Freeze: response clamp (string): 7 chars of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
 ```
@@ -327,8 +349,10 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 | 日志 | 含义 |
 | --- | --- |
 | `installed version unknown, will learn it from PackageManager on first use` | 装 hook 前读不到真实版本，数据层 / 响应体层 / 请求层要等 App 自己查一次 `PackageManager` 之后才生效 |
-| `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层与响应体层对它无效 |
+| `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层、请求体层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
+| `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
+| `request body rewrite inactive: okhttp3 ...` | 该 App 不用 OkHttp，请求体层无效 |
 | `response clamp (string/bytes/charStream): N chars ...` | 响应体层生效，N 是被压低的总字符数；`charStream` 说明命中了 Retrofit 的 Converter |
 | `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |
 | `blocked forced update jump: ...` | 拦到了一次强制跳商店；这条出现说明前几层没拦住、跳转层兜住了 |
