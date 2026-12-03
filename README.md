@@ -40,6 +40,10 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 但含 `api` / `sdk` / `schema` / `protocol` / `min` / `max` / `target` 等词的参数会被排除
 （`api_version`、`minVersion` 改写后会变成"声称自己支持更高版本"，风险大于收益）。
 
+`User-Agent` 单独处理：它把版本**嵌在字符串里**（`MyApp/1.2.0 (Linux; Android 14)`），
+精确匹配永远不会命中。模块只替换以 `/` 开头、且后面紧跟分隔符的那一段，因此
+`MyApp/1.2.0-beta` 这种带后缀的写法不会被改坏。
+
 ### 2）请求体层：请求头拦不到的那一半
 
 越来越多的应用不再把版本放在 header，而是 POST 一个 JSON 体：
@@ -284,9 +288,9 @@ keystore.properties.example      # 本地签名配置模板
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
-- **请求层只覆盖 OkHttp**：header、URL 参数与 `RequestBody.create(MediaType, String)` 都覆盖了；
-  `User-Agent: App/1.2.0`、`MultipartBody` / `FormBody`、以及 `HttpURLConnection` / Cronet / WebView
-  里的 H5 更新页不在范围内；OkHttp 被 relocate（改包名）的应用也拦不到。
+- **请求层只覆盖 OkHttp**：header（含 `User-Agent`）、URL 参数与 `RequestBody.create(MediaType, String)`
+  都覆盖了；`MultipartBody` / `FormBody`、以及 `HttpURLConnection` / Cronet / WebView 里的 H5 更新页
+  不在范围内；OkHttp 被 relocate（改包名）的应用也拦不到。
   自己 `writeTo()` 拼 body 的自定义 `RequestBody` 子类同样拦不到。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走

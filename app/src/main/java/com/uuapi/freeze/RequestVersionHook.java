@@ -65,7 +65,8 @@ final class RequestVersionHook {
                         return chain.proceed();
                     }
                     logRewrite((String) key, (String) value, replaced);
-                    return chain.proceed(new Object[]{key, replaced});                });
+                    return chain.proceed(new Object[]{key, replaced});
+                });
                 hooked++;
             } catch (Throwable throwable) {
                 Logs.warn(xposed, "cannot hook " + className + "." + name, throwable);
@@ -102,12 +103,24 @@ final class RequestVersionHook {
         if (!Config.REQUEST_REWRITE) {
             return null;
         }
-        return RewriteRules.rewriteRequest(
+        String spoofCode = String.valueOf(target.spoofedVersionCode());
+        String exact = RewriteRules.rewriteRequest(
                 name,
                 value,
                 target.versionName(),
                 target.versionCode(),
                 Config.SPOOF_VERSION_NAME,
-                String.valueOf(target.spoofedVersionCode()));
+                spoofCode);
+        if (exact != null) {
+            return exact;
+        }
+        // A user agent embeds the version rather than being it, so it needs its own rule.
+        return RewriteRules.rewriteUserAgent(
+                name,
+                value,
+                target.versionName(),
+                target.versionCode(),
+                Config.SPOOF_VERSION_NAME,
+                spoofCode);
     }
 }

@@ -16,6 +16,68 @@ final class RewriteRules {
 
     // ------------------------------------------------------------------ request layer
 
+    private static final String USER_AGENT = "useragent";
+
+    /**
+     * Rewrites the version inside a {@code User-Agent} header.
+     *
+     * <p>A user agent embeds the version rather than being it - {@code MyApp/1.2.0 (Linux; Android
+     * 14)} - so the exact-match rule of {@link #rewriteRequest} can never fire. Only a
+     * slash-delimited token that is followed by a delimiter is replaced, which keeps the change
+     * inside the product-version slot and leaves everything else alone.
+     *
+     * @return the replacement value, or {@code null} when nothing had to change
+     */
+    static String rewriteUserAgent(
+            String name,
+            String value,
+            String installedName,
+            int installedCode,
+            String spoofName,
+            String spoofCode) {
+        if (name == null || value == null || value.isEmpty()) {
+            return null;
+        }
+        if (!USER_AGENT.equals(VersionRules.normalize(name))) {
+            return null;
+        }
+        String result = value;
+        if (installedName != null && !installedName.isEmpty()) {
+            result = replaceToken(result, '/' + installedName, '/' + spoofName);
+        }
+        if (installedCode > 0) {
+            result = replaceToken(result, "/" + installedCode, "/" + spoofCode);
+        }
+        return result.equals(value) ? null : result;
+    }
+
+    /**
+     * Replaces {@code token} only where it is followed by a delimiter or the end of the string, so
+     * {@code /1.2.0-beta} is not turned into {@code /999.999.999-beta}.
+     */
+    private static String replaceToken(String value, String token, String replacement) {
+        int index = value.indexOf(token);
+        if (index < 0) {
+            return value;
+        }
+        StringBuilder builder = new StringBuilder(value.length() + 16);
+        int cursor = 0;
+        while (index >= 0) {
+            int end = index + token.length();
+            boolean bounded = end >= value.length() || isDelimiter(value.charAt(end));
+            builder.append(value, cursor, index);
+            builder.append(bounded ? replacement : token);
+            cursor = end;
+            index = value.indexOf(token, end);
+        }
+        builder.append(value, cursor, value.length());
+        return builder.toString();
+    }
+
+    private static boolean isDelimiter(char c) {
+        return c == ' ' || c == ';' || c == ')' || c == '(' || c == ',' || c == '\t';
+    }
+
     /**
      * Decides whether a request header / query parameter should be rewritten.
      *

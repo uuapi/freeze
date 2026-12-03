@@ -57,6 +57,38 @@ public final class RewriteRulesTest {
                 "version", "0", null, 0, SPOOF_NAME, SPOOF_CODE));
     }
 
+    // ------------------------------------------------------------------ user agent
+
+    private static String agent(String name, String value) {
+        return RewriteRules.rewriteUserAgent(
+                name, value, INSTALLED_NAME, INSTALLED_CODE, SPOOF_NAME, SPOOF_CODE);
+    }
+
+    @Test
+    public void rewritesTheVersionInsideAUserAgent() {
+        assertEquals("MyApp/" + SPOOF_NAME + " (Linux; Android 14)",
+                agent("User-Agent", "MyApp/" + INSTALLED_NAME + " (Linux; Android 14)"));
+        assertEquals("MyApp/" + SPOOF_CODE, agent("user-agent", "MyApp/" + INSTALLED_CODE));
+        assertEquals("A/" + SPOOF_NAME + " B/" + SPOOF_NAME,
+                agent("User-Agent", "A/" + INSTALLED_NAME + " B/" + INSTALLED_NAME));
+    }
+
+    @Test
+    public void leavesOtherUserAgentsAlone() {
+        assertNull(agent("User-Agent", "okhttp/4.12.0"));
+        assertNull(agent("User-Agent", "MyApp/" + INSTALLED_NAME + "-beta"));
+        assertNull(agent("User-Agent", "MyApp/2.0.0"));
+        assertNull(agent("User-Agent", ""));
+        assertNull(agent("User-Agent", null));
+        assertNull(agent(null, "MyApp/" + INSTALLED_NAME));
+    }
+
+    @Test
+    public void onlyTouchesTheUserAgentHeader() {
+        // The same value under a different header is not a user agent.
+        assertNull(agent("X-Client-Version", "MyApp/" + INSTALLED_NAME));
+    }
+
     // ------------------------------------------------------------------ jump layer
 
     private static boolean jump(String action, String data) {
