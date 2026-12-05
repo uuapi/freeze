@@ -126,8 +126,14 @@ jobs:
         run: |
           apk=artifacts/freeze.apk
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
-          actual="$("$BT/apksigner" verify --print-certs "$apk" \
-                    | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' | tr -d '[:space:]')"
+          # sed rather than awk: the field-split form behaved inconsistently on the runner.
+          actual="$("$BT/apksigner" verify --print-certs "$apk" 2>&1 \
+                    | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$actual" ]; then
+            echo "::error::could not read the signing certificate from $apk"
+            "$BT/apksigner" verify --print-certs "$apk" || true
+            exit 1
+          fi
           echo "signing certificate SHA-256: $actual"
           if [ -z "$EXPECTED" ]; then
             echo "::warning::vars.FREEZE_CERT_SHA256 is not configured; the certificate is printed but not checked"
