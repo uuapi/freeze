@@ -33,10 +33,11 @@ public class ModuleMain extends XposedModule {
         Logs.info(this, "preparing " + packageName);
 
         // Before any hook exists, so the values are genuine and available to every layer below.
-        if (VersionProbe.probe(target)) {
+        if (VersionProbe.probe(target, sourceDir(param))) {
             Logs.info(this, "installed version is " + target.versionCode() + " (" + target.versionName() + ")");
         } else {
-            Logs.warn(this, "installed version unknown, will learn it from PackageManager on first use");
+            Logs.warn(this, "installed version unknown: the version-based layers (request, response,"
+                    + " JSON) cannot decide what counts as newer until PackageManager is queried");
         }
 
         try {
@@ -81,13 +82,24 @@ public class ModuleMain extends XposedModule {
                 Logs.warn(this, "response clamp installation failed", throwable);
             }
         }
-
         if (Config.BLOCK_STORE_JUMPS) {
             try {
                 new MarketJumpHook(this, target).install();
             } catch (Throwable throwable) {
                 Logs.warn(this, "store jump blocking installation failed", throwable);
             }
+        }
+    }
+
+    /**
+     * The base APK path, which lets {@link VersionProbe} read the true version straight from the
+     * archive instead of through the package database this module spoofs.
+     */
+    private static String sourceDir(PackageReadyParam param) {
+        try {
+            return param.getApplicationInfo().sourceDir;
+        } catch (Throwable throwable) {
+            return null;
         }
     }
 }

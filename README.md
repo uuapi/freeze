@@ -44,9 +44,10 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 精确匹配永远不会命中。模块只替换以 `/` 开头、且后面紧跟分隔符的那一段，因此
 `MyApp/1.2.0-beta` 这种带后缀的写法不会被改坏。
 
-用 `HttpURLConnection` 的应用同样覆盖：hook `java.net.URLConnection` 的
-`setRequestProperty` / `addRequestProperty`（`HttpURLConnection` 不重写这两个方法），
-规则与 OkHttp 的 header 完全一致。
+用 `HttpURLConnection` 的应用同样覆盖：请求头走 `URLConnection.setRequestProperty` / `addRequestProperty`，
+**响应体**也在覆盖范围内。这里有个坑值得记一笔：`HttpURLConnection.getInputStream()` 是**抽象方法**，
+真实实现在 `com.android.okhttp.internal.huc.HttpURLConnectionImpl` 这类内部类里，hook 基类永远不会被调用到。
+所以模块改在 `URL.openConnection()` 时拿到**真实实现类**再挂 hook —— 不写死内部类名，平台换实现也不失效。
 
 ### 2）请求体层：请求头拦不到的那一半
 
@@ -64,7 +65,6 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 这条同样保守——`{"version":2}` 表示接口版本，不等于本机版本，原样放过。
 
 ### 3）系统层：让本地比较永远不成立
-
 ```java
 PackageInfo info = pm.getPackageInfo(getPackageName(), 0);
 if (serverLatest > info.versionCode) showUpdateDialog();
@@ -295,7 +295,7 @@ keystore.properties.example      # 本地签名配置模板
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
 - **请求层覆盖 OkHttp 与 HttpURLConnection**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
-  `RequestBody.create(MediaType, String)`，以及 `HttpURLConnection` 的 header 都覆盖了。
+  `RequestBody.create(MediaType, String)`，以及 `HttpURLConnection` 的 header 与 JSON 响应体都覆盖了。
   仍未覆盖：`MultipartBody` / `FormBody`、`HttpURLConnection` 的请求体（它直接写进
   `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、`Cronet`、WebView 里的 H5 更新页；
   OkHttp 被 relocate（改包名）的应用也拦不到。
@@ -360,7 +360,7 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 
 | 日志 | 含义 |
 | --- | --- |
-| `installed version unknown, will learn it from PackageManager on first use` | 装 hook 前读不到真实版本，数据层 / 响应体层 / 请求层要等 App 自己查一次 `PackageManager` 之后才生效 |
+| `installed version unknown: the version-based layers ... cannot decide what counts as newer` | **最需要关注的一条**：读不到真实版本时，请求层 / 响应体层 / 数据层全部空转。现在会优先从 APK 文件本身读版本，正常情况下不该出现 |
 | `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层、请求体层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
@@ -377,6 +377,28 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 日志分两级：**每种参数名 / 字段名的首次命中打 INFO**（上表的 `request version ... -> ...` 就是首次命中），
 之后同一参数只在 debug 构建里输出。这样高频接口既不会刷屏，也不会把每个请求的版本号写进日志。
 Release 包默认没有逐次日志，需要逐次排查时请构建 debug 变体。
+
+### 拦截了但应用仍然提示更新 / 仍然下载安装包
+
+这是最常见的反馈。按下面顺序排查，绝大多数能定位到具体原因：
+
+1. **看状态页有没有这个应用**。一条记录都没有 → 模块没被注入，检查 LSPosed 作用域勾选，并确认应用已强制停止重启。
+2. **看有没有 `installed version unknown`**。有这一条说明版本没读到，**所有按值判断的层都是空转的**——
+   模块会优先从 APK 文件读版本，如果仍然失败，请反馈 ROM 与 Android 版本。
+3. **看这个应用走的是哪条通道**：
+   - 有 `request version ...` / `response clamp ...` → 走 OkHttp，且层已命中。若仍提示更新，多半是应用把
+     "有新版本"这个结论**缓存**下来了（SharedPreferences / 数据库 / 内存单例），下次启动直接用缓存值弹窗，
+     不再发请求。这种情况模块无法从网络侧解决，见第 5 条。
+   - 有 `http header ...` / `http response clamp` → 走 `HttpURLConnection`。
+   - 只有 `preparing` + `version spoof ready`，别的都没有 → 应用用的是 **WebView 里的 H5 更新页**、
+     `Cronet`、或原生库自己发请求，这三条通道目前都不在覆盖范围内。
+4. **关掉「伪装 versionName」再试**。模块把 `PackageManager` 的 versionName 报告成 `999.999.999`，
+   而响应体层把服务端的"最新版本名"压到**真实**版本名。如果应用拿这两个值做**相等比较**，
+   就会得到一个不一致的结论从而弹窗。关掉这个开关后两边都以真实版本名为准，可以验证是不是这个原因。
+5. **清缓存**。把应用的数据清掉（或至少强制停止后清缓存）再试——如果之前已经缓存了"有新版本"，
+   不清掉的话模块再拦截也没用。
+
+如果第 3、4 条都不成立，请把状态页截图或 `adb logcat -s Freeze` 的输出发出来。
 
 ## 免责声明
 

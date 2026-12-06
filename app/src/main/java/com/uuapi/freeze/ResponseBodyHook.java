@@ -119,7 +119,7 @@ final class ResponseBodyHook {
         try {
             xposed.hook(method).intercept(chain -> {
                 Object owner = chain.getThisObject();
-                if (!isSmallJson(owner)) {
+                if (!isJsonBody(owner)) {
                     return chain.proceed();
                 }
                 Object result = chain.proceed();
@@ -136,10 +136,16 @@ final class ResponseBodyHook {
     }
 
     /**
-     * Only a JSON body with a known, small length may be buffered: buffering a download would cost
-     * far more than the update check it might have fixed.
+     * A JSON body may be buffered; anything else must not be, because buffering a download would
+     * cost far more than the update check it might have fixed.
+     *
+     * <p>The content type decides, not the length. Requiring a known {@code Content-Length} used to
+     * look safe and was the reason the most common stack slipped through: a chunked response reports
+     * {@code -1}, so {@code charStream()} - which is what every Retrofit converter reads - was never
+     * buffered, and the app saw the real JSON. An unknown length is now accepted; the byte budget
+     * plus {@link PrefixedReader} already make over-reading harmless.
      */
-    private static boolean isSmallJson(Object body) {
+    private static boolean isJsonBody(Object body) {
         if (body == null) {
             return false;
         }
@@ -152,10 +158,11 @@ final class ResponseBodyHook {
         }
         Object length = call(body, "contentLength");
         if (!(length instanceof Long)) {
-            return false;
+            // Unknown length: accept, the reader enforces the budget.
+            return true;
         }
         long bytes = (Long) length;
-        return bytes > 0 && bytes <= MAX_BUFFER_BYTES;
+        return bytes <= MAX_BUFFER_BYTES;
     }
 
     private static Object call(Object body, String name) {
