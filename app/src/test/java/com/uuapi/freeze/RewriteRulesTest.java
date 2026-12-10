@@ -104,6 +104,8 @@ public final class RewriteRulesTest {
                 "https://play.google.com/store/apps/details?id=com.example.app"));
         assertTrue(jump("android.intent.action.VIEW",
                 "https://play.google.com/store/apps/details?hl=zh&id=com.example.app"));
+        // No path after the host: the old rule required a trailing slash and missed this form.
+        assertTrue(jump("android.intent.action.VIEW", "https://play.google.com?id=com.example.app"));
     }
 
     @Test
@@ -115,6 +117,9 @@ public final class RewriteRulesTest {
         assertFalse(jump("android.intent.action.VIEW", "myapp://open?id=com.example.app"));
         assertFalse(jump("android.intent.action.VIEW",
                 "https://example.com/help?app=com.example.app"));
+        // A look-alike host must not count: only the authority itself is matched.
+        assertFalse(jump("android.intent.action.VIEW",
+                "https://play.google.com.evil.example?id=com.example.app"));
     }
 
     @Test

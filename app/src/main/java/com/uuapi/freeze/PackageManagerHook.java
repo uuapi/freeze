@@ -26,6 +26,7 @@ final class PackageManagerHook {
         Class<?> owner = Reflect.findClass(target.classLoader, "android.app.ApplicationPackageManager");
         if (owner == null) {
             Logs.warn(xposed, "ApplicationPackageManager not found, version spoof disabled");
+            LayerStatus.failed(LayerStatus.PM);
             return;
         }
 
@@ -55,6 +56,11 @@ final class PackageManagerHook {
         }
 
         Logs.info(xposed, "version spoof ready (" + hooked + " PackageManager methods)");
+        if (hooked > 0) {
+            LayerStatus.ready(LayerStatus.PM);
+        } else {
+            LayerStatus.failed(LayerStatus.PM);
+        }
     }
 
     private static boolean isInteresting(Method method) {
@@ -97,12 +103,14 @@ final class PackageManagerHook {
         } catch (Throwable ignored) {
             // field is public, but never let a rewrite break the caller
         }
-        if (Config.REPORT_SPOOFED_VERSION_NAME) {            try {
+        if (Config.REPORT_SPOOFED_VERSION_NAME) {
+            try {
                 info.versionName = Config.SPOOF_VERSION_NAME;
             } catch (Throwable ignored) {
                 // see above
             }
         }
         Reflect.setLongField(info, "longVersionCode", code);
+        LayerStatus.hit(LayerStatus.PM);
     }
 }

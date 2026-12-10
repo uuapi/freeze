@@ -21,14 +21,20 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       channel after a few attempts instead of throwing on every log line;</li>
  *   <li>only INFO events are sent - never the per-request debug lines.</li>
  * </ul>
+ *
+ * <p>Layer state travels over the same channel ({@link #reportLayers}), but on its own method: it is
+ * sent once per change rather than per event, so it costs at most a handful of IPC calls per
+ * process while making the module app able to explain itself.
  */
 final class StatusReporter {
 
     /** Must match {@code FreezeProvider} in the module app. */
     private static final String AUTHORITY = "com.uuapi.freeze.provider";
     private static final String METHOD_LOG = "log";
+    private static final String METHOD_LAYERS = "layers";
     private static final String EXTRA_PACKAGE = "package";
     private static final String EXTRA_MESSAGE = "message";
+    private static final String EXTRA_LAYERS = "layers";
 
     private static final int MAX_MESSAGE_CHARS = 300;
 
@@ -63,13 +69,32 @@ final class StatusReporter {
                 ? message.substring(0, MAX_MESSAGE_CHARS)
                 : message;
         try {
-            EXECUTOR.execute(() -> send(packageName, text));
+            EXECUTOR.execute(() -> deliver(METHOD_LOG, packageName, EXTRA_MESSAGE, text));
         } catch (Throwable ignored) {
             // executor rejected (process shutting down); the log line is already in logcat
         }
     }
 
-    private static void send(String packageName, String message) {
+    /**
+     * Forwards the encoded state of every layer (see {@link LayerStatus#encode()}). Sent once when a
+     * layer changes state, so the module app can say "5/8 layers ready, missing: body, dialog"
+     * without the user reading a single log line.
+     */
+    static void reportLayers(String packageName, String encoded) {
+        if (packageName == null || encoded == null || encoded.isEmpty()) {
+            return;
+        }
+        if (failures.get() >= MAX_FAILURES) {
+            return;
+        }
+        try {
+            EXECUTOR.execute(() -> deliver(METHOD_LAYERS, packageName, EXTRA_LAYERS, encoded));
+        } catch (Throwable ignored) {
+            // see report()
+        }
+    }
+
+    private static void deliver(String method, String packageName, String key, String value) {
         try {
             Context context = context();
             if (context == null) {
@@ -79,9 +104,13 @@ final class StatusReporter {
             }
             Bundle extras = new Bundle();
             extras.putString(EXTRA_PACKAGE, packageName);
-            extras.putString(EXTRA_MESSAGE, message);
+            extras.putString(key, value);
             Uri uri = new Uri.Builder().scheme("content").authority(AUTHORITY).build();
-            context.getContentResolver().call(uri, METHOD_LOG, null, extras);
+            context.getContentResolver().call(uri, method, null, extras);
+            // A success proves the module app is reachable again, so earlier failures stop counting:
+            // otherwise a bad first minute (module app not yet installed) disables the channel for
+            // the lifetime of the process.
+            failures.set(0);
         } catch (Throwable throwable) {
             failures.incrementAndGet();
         }

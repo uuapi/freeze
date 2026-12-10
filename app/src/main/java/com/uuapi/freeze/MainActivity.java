@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
         SWITCH_LABELS.put(ModuleConfig.RESPONSE_CLAMP, R.string.switch_response_clamp);
         SWITCH_LABELS.put(ModuleConfig.JSON_CLAMP, R.string.switch_json_clamp);
         SWITCH_LABELS.put(ModuleConfig.BLOCK_STORE_JUMPS, R.string.switch_block_store_jumps);
+        SWITCH_LABELS.put(ModuleConfig.BLOCK_UPDATE_DIALOGS, R.string.switch_block_update_dialogs);
         SWITCH_LABELS.put(
                 ModuleConfig.REPORT_SPOOFED_VERSION_NAME, R.string.switch_report_version_name);
     }
@@ -133,8 +134,14 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Most recently active package first, so the app the user just used is at the top.
-        List<String> packages = new ArrayList<>(all.keySet());
+        // Most recently active package first, so the app the user just used is at the top. The
+        // layer-state entries live in the same file and must not be mistaken for packages.
+        List<String> packages = new ArrayList<>();
+        for (String key : all.keySet()) {
+            if (!key.startsWith(FreezeProvider.LAYERS_PREFIX)) {
+                packages.add(key);
+            }
+        }
         packages.sort((left, right) -> Long.compare(
                 StatusLog.lastTimestamp(stored(all, right)),
                 StatusLog.lastTimestamp(stored(all, left))));
@@ -147,6 +154,7 @@ public class MainActivity extends Activity {
                 continue;
             }
             builder.append(packageName).append('\n');
+            appendLayerSummary(builder, packageName, all);
             for (int i = entries.size() - 1; i >= 0; i--) {
                 StatusLog.Entry entry = entries.get(i);
                 builder.append("  ");
@@ -163,5 +171,29 @@ public class MainActivity extends Activity {
     private static String stored(Map<String, ?> all, String packageName) {
         Object value = all.get(packageName);
         return value instanceof String ? (String) value : "";
+    }
+
+    /**
+     * The one line that answers "can this app be frozen at all?": how many layers came up, how often
+     * they fired, and which ones are missing. Without it the user has to read logcat and match the
+     * lines against the troubleshooting table.
+     */
+    private void appendLayerSummary(StringBuilder builder, String packageName, Map<String, ?> all) {
+        String layers = stored(all, FreezeProvider.LAYERS_PREFIX + packageName);
+        if (layers.isEmpty()) {
+            return;
+        }
+        int ready = LayerStatus.readyCount(layers);
+        int hits = LayerStatus.hitCount(layers);
+        builder.append("  ")
+                .append(getString(R.string.status_layers, ready, LayerStatus.totalLayers()))
+                .append(" · ")
+                .append(getString(R.string.status_layer_hits, hits));
+        List<String> missing = LayerStatus.missing(layers);
+        if (!missing.isEmpty()) {
+            // The keys are the same words the README uses, which keeps the two in sync by design.
+            builder.append(" · ").append(String.join(", ", missing));
+        }
+        builder.append('\n');
     }
 }

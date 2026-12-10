@@ -16,6 +16,11 @@ import java.util.Map;
  * Receives status events from the processes the module is hooked into, and serves the module's
  * runtime switches back to them.
  *
+ * <p>Two channels share this entry point: the event log ({@code log}) and the compact state of every
+ * interception layer ({@code layers}, see {@link LayerStatus#encode()}). The layer state is stored
+ * under its own {@link #LAYERS_PREFIX} key so the status list can show "5/8 layers ready" above the
+ * events without mixing the two encodings.
+ *
  * <p>Only {@code call(...)} is implemented; {@code query}/{@code insert}/{@code update}/
  * {@code delete} are not, because the data is a small key/value store, not a database.
  *
@@ -38,12 +43,18 @@ public class FreezeProvider extends ContentProvider {
     /** Preferences file holding the runtime switches, written by the UI. */
     static final String SWITCHES = "freeze_switches";
 
+    /** Prefix of the entries that hold a package's layer state instead of its event log. */
+    static final String LAYERS_PREFIX = "layers:";
+
     private static final String METHOD_LOG = "log";
+    private static final String METHOD_LAYERS = "layers";
     private static final String METHOD_GET_CONFIG = "get_config";
     private static final String EXTRA_PACKAGE = "package";
     private static final String EXTRA_MESSAGE = "message";
+    private static final String EXTRA_LAYERS = "layers";
 
     private static final int MAX_MESSAGE_CHARS = 300;
+    private static final int MAX_LAYERS_CHARS = 600;
     private static final int MAX_ENTRIES_PER_PACKAGE = 20;
     private static final int MAX_PACKAGES = 32;
 
@@ -57,29 +68,44 @@ public class FreezeProvider extends ContentProvider {
         if (METHOD_GET_CONFIG.equals(method)) {
             return config();
         }
-        if (!METHOD_LOG.equals(method) || extras == null) {
+        if (extras == null) {
             return null;
         }
         String packageName = extras.getString(EXTRA_PACKAGE);
-        String message = extras.getString(EXTRA_MESSAGE);
-        if (packageName == null || message == null || message.isEmpty()) {
-            return null;
-        }
-        if (!packageName.equals(callingPackage())) {
+        if (packageName == null || !packageName.equals(callingPackage())) {
             // The caller may only write entries under its own name. Logged directly: going through
             // Logs would call back into this provider.
             Log.w(Config.TAG, "rejected status entry: claimed " + packageName
                     + " but caller is " + callingPackage());
             return null;
         }
-        String text = message.length() > MAX_MESSAGE_CHARS
-                ? message.substring(0, MAX_MESSAGE_CHARS)
-                : message;
-        record(packageName, text);
+        if (METHOD_LOG.equals(method)) {
+            String message = extras.getString(EXTRA_MESSAGE);
+            if (message == null || message.isEmpty()) {
+                return null;
+            }
+            record(packageName, truncate(message, MAX_MESSAGE_CHARS));
+            return ok();
+        }
+        if (METHOD_LAYERS.equals(method)) {
+            String layers = extras.getString(EXTRA_LAYERS);
+            if (layers == null || layers.isEmpty()) {
+                return null;
+            }
+            recordLayers(packageName, truncate(layers, MAX_LAYERS_CHARS));
+            return ok();
+        }
+        return null;
+    }
 
+    private static Bundle ok() {
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
         return result;
+    }
+
+    private static String truncate(String text, int limit) {
+        return text.length() > limit ? text.substring(0, limit) : text;
     }
 
     private Bundle config() {
@@ -124,10 +150,33 @@ public class FreezeProvider extends ContentProvider {
                 MAX_ENTRIES_PER_PACKAGE);
         SharedPreferences.Editor editor = preferences.edit();
         editor.putString(packageName, stored);
-        if (preferences.getAll().size() >= MAX_PACKAGES) {
+        if (packageCount(preferences) >= MAX_PACKAGES) {
             pruneOldest(preferences, packageName);
         }
         editor.apply();
+    }
+
+    /** Stores the layer state next to the event log, under its own key. */
+    private synchronized void recordLayers(String packageName, String encoded) {
+        Context context = getContext();
+        if (context == null) {
+            return;
+        }
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit()
+                .putString(LAYERS_PREFIX + packageName, encoded)
+                .apply();
+    }
+
+    /** Packages are counted without their layer-state keys, so one package is still one package. */
+    private static int packageCount(SharedPreferences preferences) {
+        int count = 0;
+        for (String key : preferences.getAll().keySet()) {
+            if (!key.startsWith(LAYERS_PREFIX)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** Drops the least recently written package once the store is full. */
@@ -135,7 +184,7 @@ public class FreezeProvider extends ContentProvider {
         String victim = null;
         long victimTime = Long.MAX_VALUE;
         for (String key : preferences.getAll().keySet()) {
-            if (key.equals(keep)) {
+            if (key.equals(keep) || key.startsWith(LAYERS_PREFIX)) {
                 continue;
             }
             long last = StatusLog.lastTimestamp(preferences.getString(key, ""));
@@ -145,7 +194,10 @@ public class FreezeProvider extends ContentProvider {
             }
         }
         if (victim != null) {
-            preferences.edit().remove(victim).apply();
+            preferences.edit()
+                    .remove(victim)
+                    .remove(LAYERS_PREFIX + victim)
+                    .apply();
         }
     }
 

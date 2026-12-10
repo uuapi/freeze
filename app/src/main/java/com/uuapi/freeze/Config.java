@@ -64,6 +64,16 @@ final class Config {
      */
     static volatile boolean REQUEST_BODY_REWRITE = true;
 
+    /**
+     * Dismiss a forced update dialog that no other layer could prevent.
+     *
+     * <p>Every other switch makes the app <em>believe</em> it is up to date; this one handles the
+     * case where the verdict comes from the server and there is nothing to rewrite. Only dialogs
+     * with no escape button are dismissed - see {@link UpdateCopy} - so a dialog the user can
+     * already close is left alone.
+     */
+    static volatile boolean BLOCK_UPDATE_DIALOGS = true;
+
     private Config() {
     }
 
@@ -89,6 +99,9 @@ final class Config {
             case ModuleConfig.BLOCK_STORE_JUMPS:
                 BLOCK_STORE_JUMPS = value;
                 return true;
+            case ModuleConfig.BLOCK_UPDATE_DIALOGS:
+                BLOCK_UPDATE_DIALOGS = value;
+                return true;
             case ModuleConfig.REPORT_SPOOFED_VERSION_NAME:
                 REPORT_SPOOFED_VERSION_NAME = value;
                 return true;
@@ -109,6 +122,8 @@ final class Config {
                 return JSON_CLAMP;
             case ModuleConfig.BLOCK_STORE_JUMPS:
                 return BLOCK_STORE_JUMPS;
+            case ModuleConfig.BLOCK_UPDATE_DIALOGS:
+                return BLOCK_UPDATE_DIALOGS;
             case ModuleConfig.REPORT_SPOOFED_VERSION_NAME:
                 return REPORT_SPOOFED_VERSION_NAME;
             default:

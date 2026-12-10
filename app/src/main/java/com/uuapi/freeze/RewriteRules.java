@@ -199,9 +199,34 @@ final class RewriteRules {
     private static boolean isStoreHost(String data) {
         String lower = data.toLowerCase(Locale.ROOT);
         for (String host : STORE_HOSTS) {
-            if (lower.contains("//" + host + "/")) {
+            if (mentionsHost(lower, host)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * True when the URL authority is exactly {@code host}: followed by a path, a query, a fragment
+     * or nothing at all.
+     *
+     * <p>Requiring a trailing {@code /} used to miss {@code https://play.google.com?id=<package>},
+     * and a bare {@code contains()} would accept {@code play.google.com.evil.example}; neither is
+     * acceptable when the other side is an update flow.
+     */
+    private static boolean mentionsHost(String lower, String host) {
+        String needle = "//" + host;
+        int index = lower.indexOf(needle);
+        while (index >= 0) {
+            int end = index + needle.length();
+            if (end >= lower.length()) {
+                return true;
+            }
+            char next = lower.charAt(end);
+            if (next == '/' || next == '?' || next == '#') {
+                return true;
+            }
+            index = lower.indexOf(needle, index + 1);
         }
         return false;
     }

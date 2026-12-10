@@ -37,13 +37,16 @@ final class RequestBodyHook {
         Class<?> body = Reflect.findClass(target.classLoader, "okhttp3.RequestBody");
         if (body == null) {
             Logs.info(xposed, "request body rewrite inactive: okhttp3 is not part of this package");
+            LayerStatus.skipped(LayerStatus.BODY);
             return;
         }
         int hooked = hookStringFactory(body);
         if (hooked > 0) {
             Logs.info(xposed, "request body rewrite ready");
+            LayerStatus.ready(LayerStatus.BODY);
         } else {
             Logs.warn(xposed, "request body rewrite unavailable: RequestBody has no known factory");
+            LayerStatus.failed(LayerStatus.BODY);
         }
     }
 
@@ -110,6 +113,7 @@ final class RequestBodyHook {
         if (raised == null || raised == text) {
             return text;
         }
+        LayerStatus.hit(LayerStatus.BODY);
         if (logged.size() < 8 && logged.add("body")) {
             Logs.info(xposed, "request body version raised");
         } else {

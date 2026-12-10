@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
 import java.lang.reflect.Method;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,13 +55,16 @@ final class ResponseBodyHook {
         Class<?> body = Reflect.findClass(target.classLoader, "okhttp3.ResponseBody");
         if (body == null) {
             Logs.info(xposed, "response clamp inactive: okhttp3 is not part of this package");
+            LayerStatus.skipped(LayerStatus.RESPONSE);
             return;
         }
         int hooked = hookString(body) + hookBytes(body) + hookCharStream(body);
         if (hooked > 0) {
             Logs.info(xposed, "response clamp ready (" + hooked + " methods)");
+            LayerStatus.ready(LayerStatus.RESPONSE);
         } else {
             Logs.warn(xposed, "response clamp unavailable: okhttp3.ResponseBody has no known readers");
+            LayerStatus.failed(LayerStatus.RESPONSE);
         }
     }
 
@@ -97,18 +102,40 @@ final class ResponseBodyHook {
                     return result;
                 }
                 byte[] bytes = (byte[]) result;
-                String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                // Decode with what the server declared: assuming UTF-8 corrupted any non-UTF-8 body
+                // as soon as a version field actually had to be rewritten.
+                Charset charset = charsetOf(chain.getThisObject());
+                String text = new String(bytes, charset);
                 String clamped = rewrite(text, "bytes");
                 if (clamped == text) {
                     return bytes;
                 }
-                return clamped.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                return clamped.getBytes(charset);
             });
             return 1;
         } catch (Throwable throwable) {
             Logs.warn(xposed, "cannot hook ResponseBody.bytes", throwable);
             return 0;
         }
+    }
+
+    /** The {@code charset} parameter of the response's {@code Content-Type}, or UTF-8. */
+    private static Charset charsetOf(Object body) {
+        Object contentType = call(body, "contentType");
+        if (contentType == null) {
+            return StandardCharsets.UTF_8;
+        }
+        try {
+            Object charset = contentType.getClass()
+                    .getMethod("charset", Charset.class)
+                    .invoke(contentType, (Object) null);
+            if (charset instanceof Charset) {
+                return (Charset) charset;
+            }
+        } catch (Throwable ignored) {
+            // Older OkHttp without MediaType.charset(), or an odd implementation.
+        }
+        return StandardCharsets.UTF_8;
     }
 
     private int hookCharStream(Class<?> body) {
@@ -207,6 +234,7 @@ final class ResponseBodyHook {
         } else {
             Logs.debug(xposed, "response clamp (" + source + ")");
         }
+        LayerStatus.hit(LayerStatus.RESPONSE);
         return clamped;
     }
 

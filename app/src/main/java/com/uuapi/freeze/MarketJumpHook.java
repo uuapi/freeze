@@ -50,8 +50,10 @@ final class MarketJumpHook {
 
         if (hooked > 0) {
             Logs.info(xposed, "store jump blocking ready (" + hooked + " methods)");
+            LayerStatus.ready(LayerStatus.JUMP);
         } else {
             Logs.warn(xposed, "store jump blocking unavailable, forced update jumps are not blocked");
+            LayerStatus.failed(LayerStatus.JUMP);
         }
     }
 
@@ -88,6 +90,7 @@ final class MarketJumpHook {
         if (!RewriteRules.isOwnStoreJump(action, data, target.packageName)) {
             return false;
         }
+        LayerStatus.hit(LayerStatus.JUMP);
         if (!logged) {
             logged = true;
             Logs.info(xposed, "blocked forced update jump: " + data);

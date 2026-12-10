@@ -35,8 +35,11 @@ final class RequestVersionHook {
         // OkHttp 3 and 4 share these builder signatures.
         boolean any = hookPairs("okhttp3.Request$Builder", new String[]{"header", "addHeader"});
         any |= hookPairs("okhttp3.HttpUrl$Builder", new String[]{"addQueryParameter", "setQueryParameter"});
-        if (!any) {
+        if (any) {
+            LayerStatus.ready(LayerStatus.REQUEST);
+        } else {
             Logs.info(xposed, "request rewrite inactive: okhttp3 is not part of this package");
+            LayerStatus.skipped(LayerStatus.REQUEST);
         }
     }
 
@@ -64,6 +67,7 @@ final class RequestVersionHook {
                     if (replaced == null) {
                         return chain.proceed();
                     }
+                    LayerStatus.hit(LayerStatus.REQUEST);
                     logRewrite((String) key, (String) value, replaced);
                     return chain.proceed(new Object[]{key, replaced});
                 });

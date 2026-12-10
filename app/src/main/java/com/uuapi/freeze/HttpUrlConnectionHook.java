@@ -58,9 +58,15 @@ final class HttpUrlConnectionHook {
 
     void install() {
         // Works for implementations that inherit the header setters, which the platform one does.
-        hookHeader(URLConnection.class, "setRequestProperty");
-        hookHeader(URLConnection.class, "addRequestProperty");
-        if (hookOpenConnection()) {
+        int headers = hookHeader(URLConnection.class, "setRequestProperty")
+                + hookHeader(URLConnection.class, "addRequestProperty");
+        boolean opened = hookOpenConnection();
+        if (headers > 0 || opened) {
+            LayerStatus.ready(LayerStatus.HTTP);
+        } else {
+            LayerStatus.failed(LayerStatus.HTTP);
+        }
+        if (opened) {
             Logs.info(xposed, "http url connection layer ready (resolved per connection)");
         } else {
             Logs.warn(xposed, "http url connection layer unavailable: URL.openConnection not found");
@@ -134,6 +140,7 @@ final class HttpUrlConnectionHook {
                 } else {
                     Logs.debug(xposed, "http header " + key + ": " + value + " -> " + replaced);
                 }
+                LayerStatus.hit(LayerStatus.HTTP);
                 return chain.proceed(new Object[]{key, replaced});
             });
             return 1;
@@ -216,6 +223,7 @@ final class HttpUrlConnectionHook {
         } else {
             Logs.debug(xposed, "http response clamp");
         }
+        LayerStatus.hit(LayerStatus.HTTP);
         return new ByteArrayInputStream(clamped.getBytes(StandardCharsets.UTF_8));
     }
 }

@@ -25,6 +25,11 @@ public class ModuleMain extends XposedModule {
         // From here on, every INFO line is also forwarded to the module app's status screen.
         Logs.bindPackage(packageName);
 
+        // Structured layer state, so the module app can show which layers came up and which did not
+        // instead of leaving the user to match logcat against a table in the README.
+        LayerStatus.reset();
+        LayerStatus.listen(encoded -> StatusReporter.reportLayers(packageName, encoded));
+
         // Load the user's switches before deciding which layers to install; the compile-time
         // defaults stay in place if the module app cannot be reached.
         ConfigReader.refresh();
@@ -57,6 +62,9 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "http url connection rewrite installation failed", throwable);
             }
+        } else {
+            LayerStatus.off(LayerStatus.REQUEST);
+            LayerStatus.off(LayerStatus.HTTP);
         }
 
         if (Config.REQUEST_BODY_REWRITE) {
@@ -65,6 +73,8 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "request body rewrite installation failed", throwable);
             }
+        } else {
+            LayerStatus.off(LayerStatus.BODY);
         }
 
         if (Config.JSON_CLAMP) {
@@ -73,6 +83,8 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "json clamp installation failed", throwable);
             }
+        } else {
+            LayerStatus.off(LayerStatus.JSON);
         }
 
         if (Config.RESPONSE_CLAMP) {
@@ -81,13 +93,30 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "response clamp installation failed", throwable);
             }
+        } else {
+            LayerStatus.off(LayerStatus.RESPONSE);
         }
+
         if (Config.BLOCK_STORE_JUMPS) {
             try {
                 new MarketJumpHook(this, target).install();
             } catch (Throwable throwable) {
                 Logs.warn(this, "store jump blocking installation failed", throwable);
             }
+        } else {
+            LayerStatus.off(LayerStatus.JUMP);
+        }
+
+        // The dialog layer is the last one on purpose: it only matters when the others could not
+        // stop the app from deciding it must update.
+        if (Config.BLOCK_UPDATE_DIALOGS) {
+            try {
+                new UpdateDialogHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "update dialog dismissal installation failed", throwable);
+            }
+        } else {
+            LayerStatus.off(LayerStatus.DIALOG);
         }
     }
 

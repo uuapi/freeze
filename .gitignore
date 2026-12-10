@@ -28,3 +28,6 @@ keystore.properties
 # OS
 .DS_Store
 Thumbs.db
+
+# Local agent workspace (project notes, not part of the module)
+.workbuddy/

@@ -16,12 +16,13 @@
 | 响应体压制 | 在 JSON 解析**之前**改写响应文本，覆盖 `Gson.fromJson` / `parseObject` 这类反射绑定字段的写法 |
 | JSON 版本压制 | 拦截 `org.json` / Gson / fastjson(1、2) 的取值方法，把「比我新」的版本字段压回本机版本 |
 | 跳转拦截 | 丢弃 `market://details?id=<自己>`、`play.google.com/...?id=<自己>` 这类「强制跳商店」的 Intent |
+| 弹窗消解 | 前几层都没拦住、应用仍然弹出的**强制更新弹窗**（没有「稍后 / 取消」这类退路）直接关掉 |
 | 零配置 | 作用域由 LSPosed 决定；各层拦截各有开关，可在模块界面里随时关掉，不用重新编译 |
-| 状态可查 | 拦截记录会回传到模块应用，在模块界面里直接看，不需要 `adb logcat` |
+| 状态可查 | 拦截记录回传到模块应用；每个应用上方还显示「N/8 层就绪 · 命中 M 次 · 缺失层」，不用 `adb logcat` 也能判断能不能救 |
 
 ## 原理
 
-应用的「检查更新」有六种常见写法，模块从六个位置分别拦截。
+应用的「检查更新」有七种常见写法，模块从七个位置分别拦截。
 
 ### 1）请求层：让服务端自己说「你已是最新」
 
@@ -103,8 +104,9 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
 三条边界，都是刻意设计的：
 
 - 只有**看起来是 JSON** 的文本才处理，图片、HTML、protobuf 原样返回；
-- `charStream()` 只在 `Content-Type` 含 `json` 且 `Content-Length` 已知且 ≤ 256 KiB 时才缓冲
-  —— 绝不把一次下载读进内存；读超预算时用 `PrefixedReader` 把原文原样接回去；
+- `charStream()`（Retrofit 各 Converter 的入口）只在 `Content-Type` 含 `json` 且声明长度不大于
+  256 KiB 时才缓冲：**长度未知（chunked）同样处理** —— 要求长度已知曾让最常见的链路整层空转；
+  读超预算时用 `PrefixedReader` 把原文原样接回去，绝不把一次下载读进内存；
 - 解析失败（非法 JSON、非单个文档、超过 1 MiB）一律返回原文，**宁可不生效也不破坏响应**。
 
 ### 6）跳转层：拦掉「直接跳商店」
@@ -122,7 +124,37 @@ startActivity(new Intent(Intent.ACTION_VIEW,
 且 `id` 参数等于本包名）时直接丢弃，客户端不会看到商店页。
 
 判定规则写在 `RewriteRules.isOwnStoreJump` 里，只针对自己的包名，因此指向别的应用、别的 scheme、
-以及应用自己的 deep link 都不会被误伤。
+以及应用自己的 deep link 都不会被误伤。host 判定按**授权段边界**匹配，`https://play.google.com?id=…`
+这种没有路径的写法同样会命中，而 `play.google.com.evil.example` 不会。
+
+### 7）弹窗层：前面都失败时的兜底
+
+前六层都在努力让应用**认为**自己是最新的。但有一类更新根本不做这个判断：服务端直接回一句
+「当前版本已停止支持」，不带任何可以改写的版本号，应用弹个框就不让继续用。这时网络层无从下手，
+能动的只有弹窗本身。
+
+模块 hook `android.app.AlertDialog` 与 `androidx.appcompat.app.AlertDialog` 的 `show()`，
+在弹窗出现后读取标题、正文和三个按钮的文案（`AlertController` 的 `mTitleView` / `mMessageView`
+加 `getButton()`，都是反射拿的），判定交给纯函数 `UpdateCopy.isForcedUpdate`：
+
+```java
+// 只关「没有退路」的弹窗
+title/message 里有 更新/升级/新版本 → 且
+negative/neutral 按钮里没有 取消/稍后/以后/跳过 → 且
+positive 按钮里是 立即/马上/前往/下载/安装
+```
+
+两个方向都刻意收窄：
+
+- **有「稍后」「取消」按钮的弹窗一律不碰** —— 用户本来就能自己关掉，改它只会剥夺选择；
+- **「退出」不算退路** —— 它杀掉应用，正是强制更新流程想要的结果，所以这种弹窗照样关掉；
+- 「更新内容 / 更新日志 / what's new / 已是最新版本」这类文案是**否决词**，避免把更新日志误判成更新提示。
+
+关闭动作会 `post` 到主线程再 `dismiss()`，不在 `show()` 的调用栈里直接关 —— 在 `show()` 内部关掉
+弹窗可能留下半创建的窗口，反而让被保护的应用崩溃。
+
+这一层不关心「应用为什么认为要更新」：服务端下发、H5 页面、缓存值，都能兜住。它也是唯一默认
+**依赖文案**的一层，所以给了一个独立开关；误关掉正常弹窗时，关掉这个开关即可。
 
 ## 安装
 
@@ -211,6 +243,9 @@ app/src/main/
 │   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
 │   ├── ResponseBodyHook.java    # 在解析前改写 OkHttp 响应体
 │   ├── MarketJumpHook.java      # 强制跳商店的 Intent 拦截
+│   ├── UpdateDialogHook.java    # 强制更新弹窗的关闭（第 7 层）
+│   ├── UpdateCopy.java          # 纯函数：弹窗文案判定（可单测）
+│   ├── LayerStatus.java         # 纯函数：各层状态与命中计数的编码（可单测）
 │   ├── RewriteRules.java        # 纯函数：是否改写 / 是否拦截（可单测）
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
 │   ├── VersionProbe.java        # 装 hook 之前读取真实版本
@@ -243,6 +278,8 @@ app/src/test/java/com/uuapi/freeze/
 ├── StatusLogTest.java           # 状态记录编码与截断的单测
 ├── ModuleConfigTest.java        # 开关解析与默认值的单测
 ├── ModuleMetadataTest.java      # module.prop / java_init.list 的一致性单测
+├── UpdateCopyTest.java          # 强制更新弹窗判定的单测
+├── LayerStatusTest.java         # 层状态编码 / 命中计数 / 通知时机的单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -272,7 +309,7 @@ keystore.properties.example      # 本地签名配置模板
 
 ## 开关
 
-打开模块应用即可看到「拦截层」六个开关，改动后**几秒内**对已运行的作用域应用生效，不需要强制停止或重装：
+打开模块应用即可看到「拦截层」七个开关，改动后**几秒内**对已运行的作用域应用生效，不需要强制停止或重装：
 
 | 开关 | 关掉之后的后果 |
 | --- | --- |
@@ -281,6 +318,7 @@ keystore.properties.example      # 本地签名配置模板
 | 响应体层 | `Gson.fromJson` / `parseObject` 这类 POJO 绑定不再被压低（数据层仍然生效） |
 | 数据层 | `org.json` / Gson / fastjson 的 getter 取值不再被压低 |
 | 跳转层 | 强制跳商店的 Intent 不再被丢弃 |
+| 弹窗层 | 强制更新弹窗不再被关掉；服务端直接下发的「请升级」框重新出现 |
 | 伪装 versionName | 只伪装 `versionCode`，应用「关于」页显示真实版本名 |
 
 开关存在模块应用的 `SharedPreferences` 里，目标进程通过 `ContentProvider#call` 每 15 秒拉一次。
@@ -307,15 +345,19 @@ keystore.properties.example      # 本地签名配置模板
   遇到这种情况关掉「跳转层」开关即可。
   只拦截 `market://` / `samsungapps://` / `play.google.com` 上**本包名**的详情页，
   指向别的应用或其它 scheme 的链接不受影响。
-- **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），本地无法屏蔽。
+- **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），
+  前六层全部无效 —— 此时只有**弹窗层**还有机会，前提是这个提示以 `AlertDialog` 形式出现、且没有「稍后」这类退路。
+- **弹窗层只认文案与 AlertDialog**：卡片式自定义 Dialog、`DialogFragment` 里自绘的布局、Compose 弹窗、
+  以及非中英文的文案都拦不到（该层静默放过，其余层不受影响）。被关掉的弹窗不会产生 `onDismiss` 回调，
+  如果应用在那个回调里继续跳更新页，仍然会跳过去；遇到这种情况关掉「弹窗层」开关。
 - **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效；如果应用对请求整体签名（含版本参数），
   请求层改写会导致验签失败，此时关掉「请求层」开关。
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
 - **功能开关**：少数应用会把 `versionCode` 当功能开关用（如 `if (versionCode >= 500)`），伪装后可能出现显示异常；取消勾选即可恢复。
 - **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（请求层与数据层仍然有效）。
 - **响应体层只覆盖 OkHttp**：`HttpURLConnection`、Cronet、WebView 里的 H5 更新页、以及走原生库的请求
-  都不经过 `okhttp3.ResponseBody`；`charStream()` 还需要 `Content-Type` 含 `json` 且 `Content-Length` 已知，
-  chunked 响应（长度未知）不会被缓冲。
+  都不经过 `okhttp3.ResponseBody`；`charStream()` 还需要 `Content-Type` 含 `json`，长度未知（chunked）
+  也处理，但超过 256 KiB 的响应会原样放行。
 - **响应体层会改动业务数据**：如果应用对响应体做校验和 / 签名验证，改写会导致校验失败；
   关掉「响应体层」开关即可（其余层不受影响）。
 - **状态回传依赖模块应用可达**：`FreezeProvider` 是 exported 的（作用域内的应用必须能访问），
@@ -327,8 +369,16 @@ keystore.properties.example      # 本地签名配置模板
 
 ## 调试
 
-最直接的方式是打开 **Freeze** 应用本身：说明页下方的「状态」列表会按包名分组显示每个作用域应用最近的拦截记录
+最直接的方式是打开 **Freeze** 应用本身：说明页下方的「状态」列表会按包名分组，每个包上方先给一行
+
+```
+5/8 层就绪 · 命中 12 次 · missing: body, dialog
+```
+
+—— 这一行就是诊断结论：**几层装上了、拦到了几次、哪几层没起来**。下面是该应用最近的拦截记录
 （回传的是 INFO 级别的日志，与 logcat 同源）。列表最多保留每个应用 20 条、最多 32 个应用，可一键清空。
+
+`missing` 里的名字就是下表的层标识（`request` / `body` / `pm` / `json` / `response` / `http` / `jump` / `dialog`）。
 
 也可以直接看 logcat：
 
@@ -350,10 +400,12 @@ I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
 I Freeze: response clamp ready (3 methods)
 I Freeze: store jump blocking ready (5 methods)
+I Freeze: update dialog dismissal ready (2 methods)
 I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
 I Freeze: request body version raised
 I Freeze: response clamp (string): 7 chars of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
+I Freeze: dismissed forced update dialog: 版本过低
 ```
 
 怎么判断哪一层真的生效了：
@@ -370,6 +422,9 @@ I Freeze: blocked forced update jump: market://details?id=com.example.app
 | `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |
 | `blocked forced update jump: ...` | 拦到了一次强制跳商店；这条出现说明前几层没拦住、跳转层兜住了 |
 | `store jump blocking unavailable` | 该 ROM 的 `Activity` / `ContextWrapper` 结构异常，跳转层未生效（其余层不受影响） |
+| `update dialog dismissal ready` | 弹窗层已装上（该 App 有 `AlertDialog` 或其 AppCompat 版本） |
+| `update dialog dismissal unavailable` | 该 App 只有自绘 Dialog / Compose 弹窗，弹窗层无法读取文案，只能靠前六层 |
+| `dismissed forced update dialog: ...` | 关掉了一个没有退路的强制更新弹窗，后面跟的是标题（或正文前 60 字） |
 | 完全没有 `preparing ...` | 模块没被注入，检查 LSPosed 里的作用域勾选 |
 
 各层都"跳过"是正常的——它只说明这个 App 走的是别的路径（例如更新判断完全在服务端）。
@@ -382,23 +437,28 @@ Release 包默认没有逐次日志，需要逐次排查时请构建 debug 变�
 
 这是最常见的反馈。按下面顺序排查，绝大多数能定位到具体原因：
 
-1. **看状态页有没有这个应用**。一条记录都没有 → 模块没被注入，检查 LSPosed 作用域勾选，并确认应用已强制停止重启。
+1. **先看状态页那一行**。`N/8 层就绪` 直接回答了三件事：模块有没有注入（0/8 就是没注入，检查 LSPosed
+   作用域并强制停止重启）、哪几层没起来（`missing:` 后面）、以及有没有真的拦到东西（`命中 M 次`）。
 2. **看有没有 `installed version unknown`**。有这一条说明版本没读到，**所有按值判断的层都是空转的**——
    模块会优先从 APK 文件读版本，如果仍然失败，请反馈 ROM 与 Android 版本。
 3. **看这个应用走的是哪条通道**：
    - 有 `request version ...` / `response clamp ...` → 走 OkHttp，且层已命中。若仍提示更新，多半是应用把
      "有新版本"这个结论**缓存**下来了（SharedPreferences / 数据库 / 内存单例），下次启动直接用缓存值弹窗，
-     不再发请求。这种情况模块无法从网络侧解决，见第 5 条。
+     不再发请求。这种情况网络层无法解决，见第 5 条；若弹窗没有「稍后」按钮，弹窗层会兜住。
    - 有 `http header ...` / `http response clamp` → 走 `HttpURLConnection`。
-   - 只有 `preparing` + `version spoof ready`，别的都没有 → 应用用的是 **WebView 里的 H5 更新页**、
-     `Cronet`、或原生库自己发请求，这三条通道目前都不在覆盖范围内。
-4. **关掉「伪装 versionName」再试**。模块把 `PackageManager` 的 versionName 报告成 `999.999.999`，
+   - `missing:` 里有 `body` / `response` 而 `request` 是 ready → 该 App 不用 OkHttp，
+     POST 的 JSON 体与响应体文本都改不到，只剩数据层与拦截层可用。
+   - 只 `preparing` + `version spoof ready`，其余全 skipped → 应用用的是 **WebView 里的 H5 更新页**、
+     `Cronet`、或原生库自己发请求；此时能指望的只有弹窗层（`dialog` 是否 ready 看状态页）。
+4. **弹窗一闪而过 / 又弹出来**。说明命中了弹窗层但应用在 `onDismiss` 里继续走了更新流程，
+   或者弹窗是自绘的 `Dialog`（`missing: dialog`）。前者关掉「弹窗层」对比验证，后者只能靠网络层。
+5. **关掉「伪装 versionName」再试**。模块把 `PackageManager` 的 versionName 报告成 `999.999.999`，
    而响应体层把服务端的"最新版本名"压到**真实**版本名。如果应用拿这两个值做**相等比较**，
    就会得到一个不一致的结论从而弹窗。关掉这个开关后两边都以真实版本名为准，可以验证是不是这个原因。
-5. **清缓存**。把应用的数据清掉（或至少强制停止后清缓存）再试——如果之前已经缓存了"有新版本"，
+6. **清缓存**。把应用的数据清掉（或至少强制停止后清缓存）再试——如果之前已经缓存了"有新版本"，
    不清掉的话模块再拦截也没用。
 
-如果第 3、4 条都不成立，请把状态页截图或 `adb logcat -s Freeze` 的输出发出来。
+如果第 3、5 条都不成立，请把状态页截图（含那一行层状态）或 `adb logcat -s Freeze` 的输出发出来。
 
 ## 免责声明
 

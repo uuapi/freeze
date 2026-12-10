@@ -31,6 +31,9 @@ final class JsonVersionHook {
     /** Getters hooked so far, only used to make the startup log truthful. */
     private int typedHooks;
 
+    /** {@code JsonObject.get} is hooked separately, so it has to be counted separately too. */
+    private boolean gsonHooked;
+
     /** Upper bound for the "first clamp" log set. */
     private static final int MAX_LOGGED_KEYS = 64;
 
@@ -47,6 +50,11 @@ final class JsonVersionHook {
         hookGson();
         hookFastjson("com.alibaba.fastjson.JSONObject");
         hookFastjson("com.alibaba.fastjson2.JSONObject");
+        if (typedHooks > 0 || gsonHooked) {
+            LayerStatus.ready(LayerStatus.JSON);
+        } else {
+            LayerStatus.skipped(LayerStatus.JSON);
+        }
     }
 
     // ------------------------------------------------------------------ org.json
@@ -105,10 +113,12 @@ final class JsonVersionHook {
                 }
                 Object rewritten = rewriteGson((String) key, element);
                 if (rewritten != element) {
+                    LayerStatus.hit(LayerStatus.JSON);
                     logClamp("gson", (String) key, element, rewritten);
                 }
                 return rewritten;
             });
+            gsonHooked = true;
             Logs.info(xposed, "gson clamp ready (JsonObject.get)");
         } catch (Throwable throwable) {
             Logs.warn(xposed, "cannot hook gson JsonObject.get", throwable);
@@ -214,6 +224,7 @@ final class JsonVersionHook {
                 }
                 Object rewritten = rewrite((String) key, value, returnType);
                 if (rewritten != value) {
+                    LayerStatus.hit(LayerStatus.JSON);
                     logClamp(owner.getSimpleName(), (String) key, value, rewritten);
                 }
                 return rewritten;

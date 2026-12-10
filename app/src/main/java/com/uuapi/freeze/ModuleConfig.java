@@ -21,6 +21,7 @@ final class ModuleConfig {
     static final String JSON_CLAMP = "json_clamp";
     static final String RESPONSE_CLAMP = "response_clamp";
     static final String BLOCK_STORE_JUMPS = "block_store_jumps";
+    static final String BLOCK_UPDATE_DIALOGS = "block_update_dialogs";
     static final String REPORT_SPOOFED_VERSION_NAME = "report_spoofed_version_name";
 
     /** Every switch, in the order the UI shows them. */
@@ -30,6 +31,7 @@ final class ModuleConfig {
             RESPONSE_CLAMP,
             JSON_CLAMP,
             BLOCK_STORE_JUMPS,
+            BLOCK_UPDATE_DIALOGS,
             REPORT_SPOOFED_VERSION_NAME,
     };
 
