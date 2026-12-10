@@ -5,6 +5,9 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.List;
+
 /**
  * Tests for the forced-update dialog rule. The important direction is the negative one: a dialog
  * the user can already dismiss must never be touched, and release notes must not be mistaken for an
@@ -67,5 +70,38 @@ public final class UpdateCopyTest {
                 "Update required", "This version is no longer supported", "Update now", null, null));
         assertFalse(UpdateCopy.isForcedUpdate(
                 "Update required", "This version is no longer supported", "Update now", "Cancel", null));
+    }
+
+    // ------------------------------------------------------------------ custom dialogs
+
+    private static List<String> texts(String... values) {
+        return Arrays.asList(values);
+    }
+
+    @Test
+    public void dismissesACustomDialogWithNoWayOut() {
+        assertTrue(UpdateCopy.isForcedUpdateFromTexts(
+                texts("发现新版本", "当前版本已无法使用，请立即更新", "立即更新")));
+        assertTrue(UpdateCopy.isForcedUpdateFromTexts(
+                texts("版本过低", "请前往应用商店下载最新版本", "前往")));
+    }
+
+    @Test
+    public void leavesACustomDialogAloneWhenAnyTextOffersAWayOut() {
+        // Roles are unknown in a custom layout, so an escape word anywhere vetoes the dialog.
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(
+                texts("发现新版本", "建议更新", "立即更新", "稍后提醒")));
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(
+                texts("Update available", "A newer version is available", "Update", "Later")));
+    }
+
+    @Test
+    public void ignoresCustomDialogsThatAreNotForcedUpdates() {
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(texts("更新内容", "1. 修复若干问题", "知道了")));
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(texts("权限申请", "请允许访问存储", "去设置")));
+        // No call to action: a plain version notice is not a forced update.
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(texts("版本过低", "您的版本已不再受支持")));
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(texts()));
+        assertFalse(UpdateCopy.isForcedUpdateFromTexts(null));
     }
 }

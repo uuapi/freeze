@@ -103,6 +103,39 @@ final class UpdateCopy {
         return builder.toString().toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * The same decision for a custom dialog, where the only thing that can be read is a flat list of
+     * texts from the view tree - there is no way to tell a title from a button.
+     *
+     * <p>Because roles are unknown the rule is stricter than {@link #isForcedUpdate}: an escape word
+     * <em>anywhere</em> in the dialog vetoes it. A custom dialog that only offers "立即更新" is
+     * dismissed; one that also shows "取消" or "稍后" is left to the user.
+     */
+    static boolean isForcedUpdateFromTexts(java.util.List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return false;
+        }
+        StringBuilder body = new StringBuilder();
+        boolean escape = false;
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) {
+                continue;
+            }
+            body.append(text).append(' ');
+            if (containsAny(text, ESCAPE_WORDS)) {
+                escape = true;
+            }
+        }
+        String merged = body.toString().toLowerCase(Locale.ROOT);
+        if (!containsAny(merged, UPDATE_WORDS) || containsAny(merged, VETO_WORDS)) {
+            return false;
+        }
+        if (escape) {
+            return false;
+        }
+        return containsAny(merged, ACTION_WORDS);
+    }
+
     private static boolean containsAny(String text, String[] words) {
         if (text == null || text.isEmpty()) {
             return false;

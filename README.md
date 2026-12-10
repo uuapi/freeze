@@ -167,15 +167,20 @@ startActivity(new Intent(Intent.ACTION_VIEW,
 「当前版本已停止支持」，不带任何可以改写的版本号，应用弹个框就不让继续用。这时网络层无从下手，
 能动的只有弹窗本身。
 
-模块 hook `android.app.AlertDialog` 与 `androidx.appcompat.app.AlertDialog` 的 `show()`，
-在弹窗出现后读取标题、正文和三个按钮的文案（`AlertController` 的 `mTitleView` / `mMessageView`
-加 `getButton()`，都是反射拿的），判定交给纯函数 `UpdateCopy.isForcedUpdate`：
+模块 hook 两种弹窗，因为能读到的信息不一样：
+
+- **`AlertDialog`**（framework 与 `androidx.appcompat`）：标题、正文和三个按钮的文案直接读
+  （`AlertController` 的 `mTitleView` / `mMessageView` 加 `getButton()`，都是反射拿的），判定交给
+  `UpdateCopy.isForcedUpdate`——它**知道哪段文字是按钮**，所以最精确；
+- **自绘 `Dialog`**：布局是应用自己的，只能在一个帧之后遍历视图树，收集最多 12 段 `TextView` 文案，
+  交给 `UpdateCopy.isForcedUpdateFromTexts`。这里**区分不出按钮**，所以规则更严：**任意位置**出现
+  「取消 / 稍后 / 跳过」就直接放过。
 
 ```java
 // 只关「没有退路」的弹窗
-title/message 里有 更新/升级/新版本 → 且
-negative/neutral 按钮里没有 取消/稍后/以后/跳过 → 且
-positive 按钮里是 立即/马上/前往/下载/安装
+文案里有 更新/升级/新版本 → 且
+没有任何 取消/稍后/以后/跳过 → 且
+有 立即/马上/前往/下载/安装 这类动作词
 ```
 
 两个方向都刻意收窄：
@@ -391,9 +396,11 @@ keystore.properties.example      # 本地签名配置模板
   指向别的应用或其它 scheme 的链接不受影响。
 - **服务端判定**：如果更新判断完全在服务端完成且不参考客户端上报的版本（直接下发「请升级」文案或下载链接），
   前六层全部无效 —— 此时只有**弹窗层**还有机会，前提是这个提示以 `AlertDialog` 形式出现、且没有「稍后」这类退路。
-- **弹窗层只认文案与 AlertDialog**：卡片式自定义 Dialog、`DialogFragment` 里自绘的布局、Compose 弹窗、
-  以及非中英文的文案都拦不到（该层静默放过，其余层不受影响）。被关掉的弹窗不会产生 `onDismiss` 回调，
-  如果应用在那个回调里继续跳更新页，仍然会跳过去；遇到这种情况关掉「弹窗层」开关。
+- **弹窗层只认文案与 `Dialog` 家族**：`AlertDialog` / AppCompat 版本读得最准；自绘 `Dialog` 靠遍历视图树
+  拿 `TextView` 文案，规则更严（任意位置出现「稍后」就放过），最多读 12 段、深度 20 层。Compose 弹窗、
+  Flutter / React Native 自绘图元、以及非中英文文案都拦不到（该层静默放过，其余层不受影响）。
+  被关掉的弹窗不会产生 `onDismiss` 回调，如果应用在那个回调里继续跳更新页，仍然会跳过去；
+  遇到这种情况关掉「弹窗层」开关。
 - **签名 / 校验和比对**：应用把自身签名、文件校验和与服务器比对时，本模块无效；如果应用对请求整体签名（含版本参数），
   请求层改写会导致验签失败，此时关掉「请求层」开关。
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
@@ -488,8 +495,8 @@ I Freeze: dismissed forced update dialog: 版本过低
 | `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |
 | `blocked forced update jump: ...` | 拦到了一次强制跳商店；这条出现说明前几层没拦住、跳转层兜住了 |
 | `store jump blocking unavailable` | 该 ROM 的 `Activity` / `ContextWrapper` 结构异常，跳转层未生效（其余层不受影响） |
-| `update dialog dismissal ready` | 弹窗层已装上（该 App 有 `AlertDialog` 或其 AppCompat 版本） |
-| `update dialog dismissal unavailable` | 该 App 只有自绘 Dialog / Compose 弹窗，弹窗层无法读取文案，只能靠前六层 |
+| `update dialog dismissal ready` | 弹窗层已装上（`AlertDialog` 精确路径 + 任意 `Dialog` 的兜底路径） |
+| `update dialog dismissal unavailable` | 该 ROM 连 `Dialog.show` 都取不到，弹窗层只能靠前六层 |
 | `dismissed forced update dialog: ...` | 关掉了一个没有退路的强制更新弹窗，后面跟的是标题（或正文前 60 字） |
 | 完全没有 `preparing ...` | 模块没被注入，检查 LSPosed 里的作用域勾选 |
 
