@@ -24,6 +24,12 @@ final class ModuleConfig {
     static final String BLOCK_UPDATE_DIALOGS = "block_update_dialogs";
     static final String REPORT_SPOOFED_VERSION_NAME = "report_spoofed_version_name";
 
+    /**
+     * The per-package rule text (see {@link PackageRules}). Stored next to the switches and served
+     * over the same channel, but it is not a boolean switch, so it is not part of {@link #KEYS}.
+     */
+    static final String RULES_KEY = "version_rules";
+
     /** Every switch, in the order the UI shows them. */
     static final String[] KEYS = {
             REQUEST_REWRITE,

@@ -290,6 +290,7 @@ app/src/main/
 │   ├── Diagnosis.java           # 纯函数：把层状态变成一句结论（可单测）
 │   ├── RewriteRules.java        # 纯函数：是否改写 / 是否拦截（可单测）
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
+│   ├── PackageRules.java        # 纯函数：按包名的额外版本字段规则（可单测）
 │   ├── VersionProbe.java        # 装 hook 之前读取真实版本
 │   ├── Target.java              # 被 hook 应用的状态（类加载器 / 真实版本 / 伪装版本）
 │   ├── Reflect.java             # 反射工具（统一走目标包的 ClassLoader）
@@ -313,7 +314,8 @@ app/src/main/res/
 └── mipmap-anydpi-v26/           # 自适应图标（minSdk 26，无需位图）
 
 app/src/test/java/com/uuapi/freeze/
-├── VersionRulesTest.java        # 字段名匹配 / 版本比较的单测
+├── VersionRulesTest.java        # 字段名匹配 / 版本比较 / 按包名规则叠加的单测
+├── PackageRulesTest.java        # 规则文本解析、包选择、键名归一化的单测
 ├── RewriteRulesTest.java        # 请求改写 / 商店跳转判定的单测
 ├── JsonClampTest.java           # JSON 文本改写（含格式保留 / 畸形输入）的单测
 ├── JsonRaiseTest.java           # 请求体方向的版本抬高单测
@@ -368,6 +370,26 @@ keystore.properties.example      # 本地签名配置模板
 
 开关存在模块应用的 `SharedPreferences` 里，目标进程通过 `ContentProvider#call` 每 15 秒拉一次。
 读取失败时保留**编译期默认值**，所以模块绝不会因为读不到配置而变得更好或更坏。
+
+### 按包名追加版本字段
+
+内置的字段名匹配是**故意收窄**的：`versionCode`、`latest_version` 这类能认，`upgrade_code`、`pkgVer`
+这类认不出来。与其把内置词表扩到容易误伤，不如让用户按包名补一条：
+
+```
+# 以 # 开头是注释
+com.example.app = upgrade_code, pkgVer
+com.other.app   = buildNo
+```
+
+规则文本写在模块应用的输入框里，随开关一起下发（每 15 秒），**移除规则也立即生效**。几条语义：
+
+- 键名匹配前会归一化：`upgrade_code` / `upgradeCode` / `UPGRADE-CODE` / `upgrade.code` 是同一个规则；
+- 显式规则**优先于所有启发式**，包括 `api_version` / `minVersion` 这类默认被排除的约束词——
+  你自己点名的字段，模块不再替你判断；
+- 规则只改变「哪些字段算版本」，**值规则不变**：请求方向仍然只在「恰好等于本机版本」时抬高，
+  响应方向仍然只在「比本机新」时压低；
+- 命中后启动日志里会有一行 `extra version keys: upgrade_code, pkgver`，方便确认规则读到了。
 
 ## 已知限制
 
@@ -445,6 +467,7 @@ adb logcat -s Freeze
 
 ```
 I Freeze: preparing com.example.app
+I Freeze: extra version keys: upgrade_code, pkgver
 I Freeze: installed version is 1200 (1.2.0)
 I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
@@ -477,6 +500,7 @@ I Freeze: dismissed forced update dialog: 版本过低
 | 日志 | 含义 |
 | --- | --- |
 | `installed version unknown: the version-based layers ... cannot decide what counts as newer` | **最需要关注的一条**：读不到真实版本时，请求层 / 响应体层 / 数据层全部空转。现在会优先从 APK 文件本身读版本，正常情况下不该出现 |
+| `extra version keys: ...` | 该应用读到了按包名追加的字段规则；后面列出的就是生效的键名 |
 | `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层、请求体层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |

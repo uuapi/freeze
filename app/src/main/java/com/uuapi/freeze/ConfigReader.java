@@ -36,7 +36,7 @@ final class ConfigReader {
     }
 
     /** Starts polling; safe to call more than once. */
-    static synchronized void start() {
+    static synchronized void start(String packageName) {
         if (executor != null) {
             return;
         }
@@ -46,18 +46,19 @@ final class ConfigReader {
             return thread;
         });
         executor.scheduleWithFixedDelay(
-                ConfigReader::refresh,
+                () -> refresh(packageName),
                 FIRST_DELAY_SECONDS,
                 POLL_SECONDS,
                 TimeUnit.SECONDS);
     }
 
     /**
-     * Reads the switches once and applies them.
+     * Reads the switches and the per-package rule text once and applies them.
      *
+     * @param packageName the package this process is hooked into, used to select its rule line
      * @return {@code true} when at least one switch was read
      */
-    static boolean refresh() {
+    static boolean refresh(String packageName) {
         try {
             Context context = AppContext.any();
             if (context == null) {
@@ -80,6 +81,8 @@ final class ConfigReader {
             for (Map.Entry<String, String> entry : stored.entrySet()) {
                 Config.apply(entry.getKey(), ModuleConfig.parse(entry.getValue(), true));
             }
+            // Applied every time, so removing a rule also takes effect without a restart.
+            PackageRules.apply(bundle.getString(ModuleConfig.RULES_KEY), packageName);
             return true;
         } catch (Throwable throwable) {
             // Module app unreachable: keep the compile-time defaults.

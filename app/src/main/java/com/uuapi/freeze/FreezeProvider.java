@@ -125,6 +125,14 @@ public class FreezeProvider extends ContentProvider {
         for (Map.Entry<String, String> entry : ModuleConfig.resolve(stored).entrySet()) {
             bundle.putString(entry.getKey(), entry.getValue());
         }
+        // The rule text is passed through as it is; a missing value means no rules for anyone.
+        String rules = context == null
+                ? null
+                : context.getSharedPreferences(SWITCHES, Context.MODE_PRIVATE)
+                        .getString(ModuleConfig.RULES_KEY, null);
+        if (rules != null) {
+            bundle.putString(ModuleConfig.RULES_KEY, rules);
+        }
         return bundle;
     }
 

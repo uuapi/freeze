@@ -131,14 +131,19 @@ final class VersionRules {
     }
 
     static boolean isCodeKey(String key) {
-        return CODE_KEYS.contains(normalize(key));
+        return CODE_KEYS.contains(normalize(key)) || PackageRules.isExtraKey(key);
     }
 
     static boolean isNameKey(String key) {
-        return NAME_KEYS.contains(normalize(key));
+        return NAME_KEYS.contains(normalize(key)) || PackageRules.isExtraKey(key);
     }
 
     static boolean isRequestKey(String key) {
+        // An explicit per-package rule wins over every heuristic, including the blocked-word veto:
+        // the user named this key themselves, so "api" in it no longer makes it off limits.
+        if (PackageRules.isExtraKey(key)) {
+            return true;
+        }
         if (REQUEST_KEYS.contains(normalize(key))) {
             return true;
         }

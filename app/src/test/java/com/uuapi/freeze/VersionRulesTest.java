@@ -5,6 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 /**
@@ -12,6 +14,16 @@ import org.junit.Test;
  * clamp decision goes through, and they are pure functions, so they are tested on the JVM.
  */
 public final class VersionRulesTest {
+
+    @Before
+    public void clearPackageRules() {
+        PackageRules.reset();
+    }
+
+    @After
+    public void resetPackageRules() {
+        PackageRules.reset();
+    }
 
     @Test
     public void normalizeFoldsSeparatorsAndCase() {
@@ -109,5 +121,43 @@ public final class VersionRulesTest {
         assertNull(VersionRules.newerName(null, "1.2.3"));
         assertNull(VersionRules.newerName("1.2.4", ""));
         assertNull(VersionRules.newerName("1.2.4", null));
+    }
+
+    // ------------------------------------------------------------------ per-package rules
+
+    @Test
+    public void explicitRulesAddKeysTheHeuristicsMiss() {
+        String key = "upgrade_code";
+        // Not recognised before a rule exists for this package.
+        assertFalse(VersionRules.isCodeKey(key));
+        assertFalse(VersionRules.isNameKey(key));
+        assertFalse(VersionRules.isRequestKey(key));
+
+        PackageRules.apply("com.example.app = upgrade_code", "com.example.app");
+
+        assertTrue(VersionRules.isCodeKey(key));
+        assertTrue(VersionRules.isNameKey(key));
+        assertTrue(VersionRules.isRequestKey(key));
+    }
+
+    @Test
+    public void explicitRulesDoNotLeakToOtherPackages() {
+        PackageRules.apply("com.example.app = upgrade_code", "com.other.app");
+        assertFalse(VersionRules.isCodeKey("upgrade_code"));
+    }
+
+    @Test
+    public void explicitRulesWinOverTheConstraintWordVeto() {
+        // api_version is off limits by default, because rewriting it claims more API support.
+        assertFalse(VersionRules.isRequestKey("api_version"));
+        // But if the user names it for this package, they mean it.
+        PackageRules.apply("com.example.app = api_version", "com.example.app");
+        assertTrue(VersionRules.isRequestKey("api_version"));
+    }
+
+    @Test
+    public void builtInRulesSurviveWithNoPackageRules() {
+        assertTrue(VersionRules.isCodeKey("versionCode"));
+        assertTrue(VersionRules.isRequestKey("X-Client-Version"));
     }
 }

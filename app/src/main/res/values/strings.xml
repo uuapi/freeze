@@ -12,6 +12,9 @@
     <string name="diagnosis_dialog_only">No request or response can be rewritten for this app (it uses neither OkHttp nor HttpURLConnection, and no Cronet implementation was resolved). Only the dialog layer is left; if an update prompt has no "later" button it will still be dismissed. Updates driven from a web page, a native library, or a Cronet response split across chunks cannot be frozen.</string>
     <string name="diagnosis_network_blind">No request or response can be rewritten for this app, and the dialog layer is not installed either. This app cannot be frozen with the current build; please report its package name.</string>
     <string name="clear_status">Clear status</string>
+    <string name="rules_title">Extra version keys per package</string>
+    <string name="rules_hint">One package per line: com.example.app = upgrade_code, pkgVer\nCase, underscores, hyphens and dots in a key name are equivalent, and lines starting with # are comments. Use this when an app names its version field in a way the module does not recognise; the value still has to equal the installed version to be rewritten.</string>
+    <string name="rules_save">Save rules</string>
     <string name="switches_title">Layers</string>
     <string name="switch_request_rewrite">Request layer: rewrite the version sent to the server</string>
     <string name="switch_request_body_rewrite">Request body: rewrite the version inside a JSON body</string>

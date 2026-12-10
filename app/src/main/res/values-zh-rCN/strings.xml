@@ -12,6 +12,9 @@
     <string name="diagnosis_dialog_only">该应用不走 OkHttp / HttpURLConnection，也没解析出 Cronet 实现，请求与响应都无法改写，只剩弹窗层：如果更新弹窗没有「稍后」这类退路，仍会被关掉；H5 更新页、原生库发请求、以及响应被拆成多块的 Cronet 应用拦不住。</string>
     <string name="diagnosis_network_blind">该应用不走 OkHttp / HttpURLConnection，也没解析出 Cronet 实现，且弹窗层也没装上。当前版本拦不住它，请反馈包名。</string>
     <string name="clear_status">清空状态</string>
+    <string name="rules_title">按包名追加版本字段</string>
+    <string name="rules_hint">每行一个包：com.example.app = upgrade_code, pkgVer\n键名里的大小写、下划线、连字符、点都等价；以 # 开头的行是注释。应用的版本字段名模块认不出来时用这里补；值仍然要恰好等于本机版本才会被改写。</string>
+    <string name="rules_save">保存规则</string>
     <string name="switches_title">拦截层</string>
     <string name="switch_request_rewrite">请求层：改写发给服务端的版本号</string>
     <string name="switch_request_body_rewrite">请求体：改写 JSON 请求体里的版本号</string>

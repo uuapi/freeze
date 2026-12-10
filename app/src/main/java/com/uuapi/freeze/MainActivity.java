@@ -3,8 +3,10 @@ package com.uuapi.freeze;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -70,10 +72,32 @@ public class MainActivity extends Activity {
         switchesTitle.setTextSize(15f);
         switchesTitle.setPadding(0, padding, 0, (int) (4 * density));
         column.addView(switchesTitle);
-
         for (Map.Entry<String, Integer> entry : SWITCH_LABELS.entrySet()) {
             column.addView(createSwitch(entry.getKey(), entry.getValue()));
         }
+
+        column.addView(createSectionTitle(R.string.rules_title, padding, density));
+
+        TextView rulesHint = new TextView(this);
+        rulesHint.setText(R.string.rules_hint);
+        rulesHint.setTextSize(11f);
+        rulesHint.setTextIsSelectable(true);
+        column.addView(rulesHint);
+
+        EditText rules = new EditText(this);
+        rules.setText(switches().getString(ModuleConfig.RULES_KEY, ""));
+        rules.setTextSize(12f);
+        rules.setMinLines(2);
+        rules.setGravity(Gravity.TOP | Gravity.START);
+        column.addView(rules);
+
+        Button saveRules = new Button(this);
+        saveRules.setText(R.string.rules_save);
+        saveRules.setOnClickListener(view -> switches()
+                .edit()
+                .putString(ModuleConfig.RULES_KEY, rules.getText().toString())
+                .apply());
+        column.addView(saveRules);
 
         Button clear = new Button(this);
         clear.setText(R.string.clear_status);
@@ -100,6 +124,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         renderStatus();
+    }
+
+    private TextView createSectionTitle(int labelResource, int padding, float density) {
+        TextView title = new TextView(this);
+        title.setText(labelResource);
+        title.setTextSize(15f);
+        title.setPadding(0, padding, 0, (int) (4 * density));
+        return title;
     }
 
     private CheckBox createSwitch(String key, int labelResource) {

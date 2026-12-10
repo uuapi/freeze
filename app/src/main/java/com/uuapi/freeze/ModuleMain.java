@@ -32,8 +32,11 @@ public class ModuleMain extends XposedModule {
 
         // Load the user's switches before deciding which layers to install; the compile-time
         // defaults stay in place if the module app cannot be reached.
-        ConfigReader.refresh();
-        ConfigReader.start();
+        ConfigReader.refresh(packageName);
+        ConfigReader.start(packageName);
+        if (PackageRules.size() > 0) {
+            Logs.info(this, "extra version keys: " + PackageRules.describe());
+        }
 
         Logs.info(this, "preparing " + packageName);
 
