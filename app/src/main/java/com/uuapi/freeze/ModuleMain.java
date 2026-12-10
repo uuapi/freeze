@@ -62,6 +62,11 @@ public class ModuleMain extends XposedModule {
             } catch (Throwable throwable) {
                 Logs.warn(this, "http url connection rewrite installation failed", throwable);
             }
+            try {
+                new WebViewHook(this, target).install();
+            } catch (Throwable throwable) {
+                Logs.warn(this, "webview url rewrite installation failed", throwable);
+            }
         } else {
             LayerStatus.off(LayerStatus.REQUEST);
             LayerStatus.off(LayerStatus.HTTP);

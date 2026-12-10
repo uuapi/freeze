@@ -58,6 +58,12 @@ builder 类，再顺着 `addHeader` → `build()` 返回的 `UrlRequest` → `st
 一路挂到**应用自己的 Callback 子类**上。任何一步在某个 Cronet 版本里不存在，链路就停在那里，
 其余层照常工作。
 
+**WebView 的入口 URL** 也算请求：不少 App 的更新判断完全在 H5 页面里，版本是随 URL 传给页面的
+（`https://host/update?version=1.2.0`）或放在 `loadUrl(url, headers)` 的附加头里。模块 hook
+`WebView.loadUrl(String)` 与带 `Map` 的重载，只改查询串里「名字像版本、值恰好等于本机版本」的那一段，
+scheme / host / path / fragment 原样保留；注入脚本、拦截资源一概不做——页面内部自己发的 XHR
+不在覆盖范围内（见「已知限制」）。
+
 ### 2）请求体层：请求头拦不到的那一半
 
 越来越多的应用不再把版本放在 header，而是 POST 一个 JSON 体：
@@ -82,6 +88,11 @@ builder 类，再顺着 `addHeader` → `build()` 返回的 `UrlRequest` → `st
 
 两个入口复用**请求头那套规则**（`RewriteRules.rewriteRequest`）：字段名要像版本、值要恰好等于本机版本，
 `api_version` / `minVersion` 这类约束字段依旧排除。因此 `version=2` 这种接口版本表单不会被改坏。
+
+`HttpURLConnection` 的请求体一直是刻意留空的一块：它直接写进 `getOutputStream()`，要改就得缓冲整个上传，
+风险大于收益。现在用**有界缓冲**补上了：最多持有 64 KiB，`close()` 时按同样的「恰好等于本机版本」规则改写；
+一旦超过 64 KiB，已缓冲的部分原样写出，其后的每一次 `write` 都直接透传、不再拦截。所以大文件上传只多一次
+有上限的内存拷贝，不会被整个读进内存。非 UTF-8（或已压缩）的请求体一律原样发送，绝不破坏上传内容。
 
 ### 3）系统层：让本地比较永远不成立
 ```java
@@ -262,6 +273,7 @@ app/src/main/
 │   ├── RequestBodyHook.java     # JSON 请求体里的版本号改写
 │   ├── HttpUrlConnectionHook.java # HttpURLConnection 的 header 改写
 │   ├── CronetHook.java          # Cronet 的请求头与响应体（运行时解析实现类）
+│   ├── WebViewHook.java         # WebView.loadUrl 的 URL 参数 / 附加头
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制（库的 getter）
 │   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
@@ -307,6 +319,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── LayerStatusTest.java         # 层状态编码 / 命中计数 / 通知时机的单测
 ├── DiagnosisTest.java           # 「网络层全盲」「只剩弹窗层」判定的单测
 ├── CronetHookTest.java          # Cronet 读块能否改写的单测（部分 JSON / 非 UTF-8 / 超长）
+├── HttpRequestStreamTest.java   # HttpURLConnection 上传：小体改写 / 超大透传 / 非 UTF-8 原样
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -359,13 +372,15 @@ keystore.properties.example      # 本地签名配置模板
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
-- **请求层覆盖 OkHttp / HttpURLConnection / Cronet**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
-  `RequestBody.create(MediaType, String)`、`FormBody$Builder.add`、`MultipartBody$Builder.addFormDataPart`，
-  `HttpURLConnection` 的 header 与 JSON 响应体，以及 Cronet 的 `addHeader` 都覆盖了。
-  仍未覆盖：`HttpURLConnection` 的请求体（它直接写进
-  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、带文件的 multipart 部件、
-  Cronet 的 URL 查询参数（URL 在 `newUrlRequestBuilder` 时已固定）、WebView 里的 H5 更新页；
+- **请求层覆盖 OkHttp / HttpURLConnection / Cronet / WebView 入口**：OkHttp 的 header（含 `User-Agent`）、
+  URL 参数、`RequestBody.create(MediaType, String)`、`FormBody$Builder.add`、
+  `MultipartBody$Builder.addFormDataPart`；`HttpURLConnection` 的 header、请求体（≤64 KiB）与 JSON 响应体；
+  Cronet 的 `addHeader`；WebView 的 `loadUrl` URL 参数与附加头。
+  仍未覆盖：带文件的 multipart 部件、Cronet 的 URL 查询参数（URL 在 `newUrlRequestBuilder` 时已固定）、
+  **WebView 页面内部自己发的 XHR / fetch**（H5 更新页最常见的形态，模块看不到）；
   OkHttp 被 relocate（改包名）的应用也拦不到。
+- **`HttpURLConnection` 上传的两个边界**：超过 64 KiB 的请求体不再改写（原样透传）；缓冲期间 `flush()`
+  不会提前发送数据，只有 `close()` 才发出，因此依赖「flush 即分段发送」的写法会看到数据晚一步。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
   `IPackageManager` binder 的调用不在覆盖范围内。
@@ -429,7 +444,9 @@ I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
 I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
 I Freeze: http url connection rewrite ready (2 methods)
 I Freeze: cronet layer ready (resolved at runtime)
-I Freeze: request body rewrite ready
+I Freeze: request body rewrite ready (3 entry points)
+I Freeze: http request body clamp ready: com.android.okhttp.internal.huc.HttpURLConnectionImpl
+I Freeze: webview url rewrite ready (2 methods)
 I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
 I Freeze: response clamp ready (3 methods)
@@ -440,6 +457,8 @@ I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
 I Freeze: cronet request header X-App-Version: 1.2.0 -> 999.999.999
 I Freeze: request body version raised
 I Freeze: request body form field version: 1.2.0 -> 999.999.999
+I Freeze: webview url version rewritten
+I Freeze: http request body clamp: 4 chars of version fields raised
 I Freeze: response clamp (string): 7 chars of version fields lowered
 I Freeze: cronet response clamp: 6 bytes of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
@@ -456,6 +475,10 @@ I Freeze: dismissed forced update dialog: 版本过低
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
 | `request body form field <name>: ... -> ...` | 表单字段（`FormBody` / multipart）里的版本号被抬高 |
 | `http header <name>: ... -> ...` | `HttpURLConnection` 的 header 被改写；这条出现说明该应用不走 OkHttp |
+| `http request body clamp ready: <类名>` | `HttpURLConnection` 的上传流已包装（最多缓冲 64 KiB） |
+| `http request body clamp: N chars ...` | 上传的 JSON 体里有本机版本号，且被成功抬高 |
+| `webview url rewrite ready (N methods)` | 应用里有 WebView，入口 URL / 附加头可以被改写 |
+| `webview url version rewritten` | 某次 `loadUrl` 的 URL 里确实带了本机版本号，已改写 |
 | `cronet layer ready (resolved at runtime)` | 该应用打包了 Cronet，且已从抽象 builder 解析出真实实现类 |
 | `cronet request header <name>: ... -> ...` | Cronet 的请求头被改写 |
 | `cronet response clamp ready: <类名>` | Cronet 的响应体层已挂到应用的 Callback 上 |
@@ -491,8 +514,10 @@ Release 包默认没有逐次日志，需要逐次排查时请构建 debug 变�
    - 有 `http header ...` / `http response clamp` → 走 `HttpURLConnection`。
    - `missing:` 里有 `body` / `response` 而 `request` 是 ready → 该 App 不用 OkHttp，
      POST 的 JSON 体与响应体文本都改不到，只剩数据层与拦截层可用。
-   - 只 `preparing` + `version spoof ready`，其余全 skipped → 应用用的是 **WebView 里的 H5 更新页**、
-     原生库自己发请求，或打包了 Cronet 但没解析出具现实例（日志里没有 `cronet layer ready`）；
+   - 有 `webview url version rewritten` → 入口 URL 里的版本已改写。若 H5 页面仍然提示更新，说明页面自己
+     又发了一次 XHR 去问服务端（这条链路模块看不到），只能靠弹窗层或服务端判定。
+   - 只 `preparing` + `version spoof ready`，其余全 skipped → 应用用的是 H5 页面的内部请求、
+     原生库自己发请求，或打包了 Cronet 但没解析出实现类（日志里没有 `cronet layer ready`）；
      此时能指望的只有弹窗层（`dialog` 是否 ready 看状态页）。
 4. **弹窗一闪而过 / 又弹出来**。说明命中了弹窗层但应用在 `onDismiss` 里继续走了更新流程，
    或者弹窗是自绘的 `Dialog`（`missing: dialog`）。前者关掉「弹窗层」对比验证，后者只能靠网络层。

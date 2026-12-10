@@ -89,6 +89,37 @@ public final class RewriteRulesTest {
         assertNull(agent("X-Client-Version", "MyApp/" + INSTALLED_NAME));
     }
 
+    // ------------------------------------------------------------------ webview layer
+
+    private static String url(String value) {
+        return RewriteRules.rewriteUrlQuery(
+                value, INSTALLED_NAME, INSTALLED_CODE, SPOOF_NAME, SPOOF_CODE);
+    }
+
+    @Test
+    public void rewritesTheVersionInAWebViewUrl() {
+        assertEquals("https://example.com/update?version=" + SPOOF_NAME + "&lang=zh",
+                url("https://example.com/update?version=" + INSTALLED_NAME + "&lang=zh"));
+        assertEquals("https://example.com/update?versionCode=" + SPOOF_CODE,
+                url("https://example.com/update?versionCode=" + INSTALLED_CODE));
+        assertEquals("https://example.com/u?version=" + SPOOF_NAME + "#top",
+                url("https://example.com/u?version=" + INSTALLED_NAME + "#top"));
+        assertEquals("https://example.com/u?a=1&version=" + SPOOF_NAME,
+                url("https://example.com/u?a=1&version=" + INSTALLED_NAME));
+    }
+
+    @Test
+    public void leavesOtherUrlsAlone() {
+        // API revision, not this app's version.
+        assertNull(url("https://example.com/update?version=2"));
+        // A constraint, excluded by the same word list the header layer uses.
+        assertNull(url("https://example.com/update?api_version=" + INSTALLED_NAME));
+        assertNull(url("https://example.com/update?version="));
+        assertNull(url("https://example.com/update"));
+        assertNull(url("https://example.com/update?"));
+        assertNull(url(null));
+    }
+
     // ------------------------------------------------------------------ jump layer
 
     private static boolean jump(String action, String data) {

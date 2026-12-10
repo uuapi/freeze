@@ -141,6 +141,74 @@ final class RewriteRules {
         return null;
     }
 
+    // ------------------------------------------------------------------ webview layer
+
+    /**
+     * Rewrites version parameters inside a URL's query string, which is how a WebView-based update
+     * page usually receives the client version ({@code https://host/update?version=1.2.0&lang=zh}).
+     *
+     * <p>Only the query is touched and only pairs whose name looks like a version and whose value is
+     * exactly the installed version; the scheme, host, path and fragment are copied byte for byte, so
+     * a signed or otherwise parameterised URL keeps every other part intact.
+     *
+     * @return the rewritten URL, or {@code null} when nothing had to change
+     */
+    static String rewriteUrlQuery(
+            String url,
+            String installedName,
+            int installedCode,
+            String spoofName,
+            String spoofCode) {
+        if (url == null) {
+            return null;
+        }
+        int question = url.indexOf('?');
+        if (question < 0 || question == url.length() - 1) {
+            return null;
+        }
+        int hash = url.indexOf('#', question);
+        String query = hash < 0
+                ? url.substring(question + 1)
+                : url.substring(question + 1, hash);
+        String fragment = hash < 0 ? "" : url.substring(hash);
+
+        StringBuilder rebuilt = new StringBuilder(query.length() + 24);
+        boolean changed = false;
+        int start = 0;
+        while (start <= query.length()) {
+            int end = query.indexOf('&', start);
+            if (end < 0) {
+                end = query.length();
+            }
+            String pair = query.substring(start, end);
+            int equals = pair.indexOf('=');
+            String replacement = null;
+            if (equals > 0 && equals < pair.length() - 1) {
+                replacement = rewriteRequest(
+                        pair.substring(0, equals),
+                        pair.substring(equals + 1),
+                        installedName,
+                        installedCode,
+                        spoofName,
+                        spoofCode);
+            }
+            if (rebuilt.length() > 0) {
+                rebuilt.append('&');
+            }
+            if (replacement == null) {
+                rebuilt.append(pair);
+            } else {
+                rebuilt.append(pair, 0, equals + 1).append(replacement);
+                changed = true;
+            }
+            start = end + 1;
+        }
+        if (!changed) {
+            return null;
+        }
+        return url.substring(0, question + 1) + rebuilt + fragment;
+    }
+
     // ------------------------------------------------------------------ jump layer
 
     private static final String ACTION_VIEW = "android.intent.action.VIEW";

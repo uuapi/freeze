@@ -150,11 +150,12 @@ public class MainActivity extends Activity {
         StringBuilder builder = new StringBuilder(getString(R.string.status_title)).append("\n\n");
         for (String packageName : packages) {
             List<StatusLog.Entry> entries = StatusLog.parse(stored(all, packageName));
-            if (entries.isEmpty()) {
+            String layers = stored(all, FreezeProvider.LAYERS_PREFIX + packageName);
+            if (entries.isEmpty() && layers.isEmpty()) {
                 continue;
             }
             builder.append(packageName).append('\n');
-            appendLayerSummary(builder, packageName, all);
+            appendLayerSummary(builder, packageName, layers);
             for (int i = entries.size() - 1; i >= 0; i--) {
                 StatusLog.Entry entry = entries.get(i);
                 builder.append("  ");
@@ -178,8 +179,7 @@ public class MainActivity extends Activity {
      * they fired, and which ones are missing. Without it the user has to read logcat and match the
      * lines against the troubleshooting table.
      */
-    private void appendLayerSummary(StringBuilder builder, String packageName, Map<String, ?> all) {
-        String layers = stored(all, FreezeProvider.LAYERS_PREFIX + packageName);
+    private void appendLayerSummary(StringBuilder builder, String packageName, String layers) {
         if (layers.isEmpty()) {
             return;
         }

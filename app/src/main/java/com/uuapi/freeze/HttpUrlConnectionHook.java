@@ -2,8 +2,10 @@ package com.uuapi.freeze;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
@@ -13,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntConsumer;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -105,8 +108,164 @@ final class HttpUrlConnectionHook {
         // Only hooks them when this class declares its own override; the base class is already done.
         hookHeader(implementation, "setRequestProperty");
         hookHeader(implementation, "addRequestProperty");
+        if (hookRequestBody(implementation) > 0) {
+            Logs.info(xposed, "http request body clamp ready: " + implementation.getName());
+        }
         if (hookResponse(implementation) > 0) {
             Logs.info(xposed, "http response clamp ready: " + implementation.getName());
+        }
+    }
+
+    // ------------------------------------------------------------------ request body
+
+    /**
+     * Wraps the upload stream so a JSON body can be rewritten before it is sent.
+     *
+     * <p>This was the one request-side gap left open on purpose: {@code getOutputStream()} is written
+     * incrementally, so rewriting needs buffering, and buffering an upload is exactly the thing that
+     * must not happen. {@link RequestStream} resolves the tension with a hard limit - up to 64 KiB is
+     * held and rewritten, beyond that the buffered part is flushed and every later write goes
+     * straight through, untouched. A large upload therefore costs one bounded copy, not its whole
+     * size in memory.
+     */
+    private int hookRequestBody(Class<?> owner) {
+        Method method = Reflect.findPublicMethod(owner, "getOutputStream");
+        if (method == null || method.getDeclaringClass() != owner) {
+            return 0;
+        }
+        try {
+            xposed.hook(method).intercept(chain -> {
+                Object result = chain.proceed();
+                if (!(result instanceof OutputStream) || !Config.REQUEST_BODY_REWRITE) {
+                    return result;
+                }
+                return new RequestStream(
+                        (OutputStream) result,
+                        target.versionCode(),
+                        target.versionName(),
+                        String.valueOf(target.spoofedVersionCode()),
+                        Config.SPOOF_VERSION_NAME,
+                        lowered -> {
+                            if (logged.size() < MAX_LOGGED_KEYS && logged.add("request-body")) {
+                                Logs.info(xposed, "http request body clamp: " + lowered
+                                        + " chars of version fields raised");
+                            } else {
+                                Logs.debug(xposed, "http request body clamp");
+                            }
+                            LayerStatus.hit(LayerStatus.BODY);
+                        });
+            });
+            return 1;
+        } catch (Throwable throwable) {
+            Logs.warn(xposed, "cannot hook " + owner.getName() + ".getOutputStream", throwable);
+            return 0;
+        }
+    }
+
+    /**
+     * Buffers up to {@link #MAX_BUFFER_BYTES} of the request body, rewrites it as JSON on
+     * {@code close()}, and streams everything beyond the limit untouched.
+     *
+     * <p>Kept free of Android and Xposed types so the behaviour - rewrite when small, pass through
+     * when large or not JSON - is unit tested on the JVM.
+     */
+    static final class RequestStream extends FilterOutputStream {
+
+        /** Beyond this the body is no longer held: it is handed over and never rewritten. */
+        static final int MAX_BUFFER_BYTES = 64 * 1024;
+
+        private final int installedCode;
+        private final String installedName;
+        private final String spoofCode;
+        private final String spoofName;
+        private final IntConsumer onRaised;
+
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private boolean streaming;
+
+        RequestStream(
+                OutputStream out,
+                int installedCode,
+                String installedName,
+                String spoofCode,
+                String spoofName,
+                IntConsumer onRaised) {
+            super(out);
+            this.installedCode = installedCode;
+            this.installedName = installedName;
+            this.spoofCode = spoofCode;
+            this.spoofName = spoofName;
+            this.onRaised = onRaised;
+        }
+
+        @Override
+        public void write(int oneByte) throws IOException {
+            if (streaming) {
+                out.write(oneByte);
+                return;
+            }
+            buffer.write(oneByte);
+            checkOverflow();
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            if (streaming) {
+                out.write(bytes, offset, length);
+                return;
+            }
+            buffer.write(bytes, offset, length);
+            checkOverflow();
+        }
+
+        private void checkOverflow() throws IOException {
+            if (buffer.size() <= MAX_BUFFER_BYTES) {
+                return;
+            }
+            // Too large to hold: send what we have and stop intercepting, so memory stays bounded.
+            out.write(buffer.toByteArray());
+            buffer.reset();
+            streaming = true;
+        }
+
+        @Override
+        public void flush() throws IOException {
+            // While buffering the body is not complete, so there is nothing meaningful to flush yet.
+            if (streaming) {
+                out.flush();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!streaming) {
+                byte[] raw = buffer.toByteArray();
+                byte[] rewritten = rewrite(raw);
+                out.write(rewritten != null ? rewritten : raw);
+                buffer.reset();
+                streaming = true;
+            }
+            out.close();
+        }
+
+        /** @return the rewritten bytes, or {@code null} to send the body as it was written */
+        private byte[] rewrite(byte[] raw) {
+            if (raw.length == 0) {
+                return null;
+            }
+            String text = new String(raw, StandardCharsets.UTF_8);
+            if (text.indexOf('\uFFFD') >= 0) {
+                // Not UTF-8 (or already compressed): rewriting would corrupt the upload.
+                return null;
+            }
+            String raised = JsonClamp.raise(text, installedCode, installedName, spoofCode, spoofName);
+            if (raised == null || raised == text) {
+                return null;
+            }
+            if (onRaised != null) {
+                onRaised.accept(text.length() - raised.length());
+            }
+            return raised.getBytes(StandardCharsets.UTF_8);
         }
     }
 
