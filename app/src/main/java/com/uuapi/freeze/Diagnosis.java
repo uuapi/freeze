@@ -9,8 +9,8 @@ import java.util.Map;
  * <p>The status screen already shows "5/8 layers ready · missing: body, dialog", but that is a
  * measurement, not an answer. The two questions that decide whether the user keeps trying are:
  * <ul>
- *   <li>none of the network layers came up - the app does not use OkHttp or HttpURLConnection, so
- *       nothing about requests or responses can be rewritten;</li>
+ *   <li>none of the network layers came up - the app does not talk through OkHttp, HttpURLConnection
+ *       or a resolvable Cronet, so nothing about requests or responses can be rewritten;</li>
  *   <li>in that situation, is the dialog layer still there to catch the update prompt?</li>
  * </ul>
  *

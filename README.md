@@ -50,6 +50,14 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 真实实现在 `com.android.okhttp.internal.huc.HttpURLConnectionImpl` 这类内部类里，hook 基类永远不会被调用到。
 所以模块改在 `URL.openConnection()` 时拿到**真实实现类**再挂 hook —— 不写死内部类名，平台换实现也不失效。
 
+**Cronet**（Chromium 网络栈，大厂应用常用）也覆盖，而且用的是同一种「运行时解析」的思路：
+Cronet 的 `UrlRequest$Builder`、`UrlRequest`、`UrlRequest$Callback` 全是抽象类，真实实现在
+`org.chromium.net.impl` 下、且不同版本会改名，所以 hook 抽象声明永远不会触发。模块改为 hook
+**抽象 builder 的构造函数**（每个子类都会 `super()`，这是真实可被拦截的方法），从中拿到具体的
+builder 类，再顺着 `addHeader` → `build()` 返回的 `UrlRequest` → `start(callback, ...)` 的参数
+一路挂到**应用自己的 Callback 子类**上。任何一步在某个 Cronet 版本里不存在，链路就停在那里，
+其余层照常工作。
+
 ### 2）请求体层：请求头拦不到的那一半
 
 越来越多的应用不再把版本放在 header，而是 POST 一个 JSON 体：
@@ -118,6 +126,11 @@ hook `android.app.ApplicationPackageManager` 中所有 `getPackageInfo*` / `getI
   256 KiB 时才缓冲：**长度未知（chunked）同样处理** —— 要求长度已知曾让最常见的链路整层空转；
   读超预算时用 `PrefixedReader` 把原文原样接回去，绝不把一次下载读进内存；
 - 解析失败（非法 JSON、非单个文档、超过 1 MiB）一律返回原文，**宁可不生效也不破坏响应**。
+
+Cronet 的响应体走另一条路：它按块把字节交给应用的 `onReadCompleted(ByteBuffer)`，没有统一的
+「整段文本」入口。模块在这一层做**逐块的最佳努力**——只有当这一块自己就是一个完整 JSON 文档、
+是合法 UTF-8、并且改写后的字节仍能放进同一个 buffer 时才动手；JSON 被拆成多块、非 UTF-8、
+或者改写后放不下，都原样放行，绝不截断响应。
 
 ### 6）跳转层：拦掉「直接跳商店」
 
@@ -248,6 +261,7 @@ app/src/main/
 │   ├── RequestVersionHook.java  # 请求头 / URL 参数里的版本号改写
 │   ├── RequestBodyHook.java     # JSON 请求体里的版本号改写
 │   ├── HttpUrlConnectionHook.java # HttpURLConnection 的 header 改写
+│   ├── CronetHook.java          # Cronet 的请求头与响应体（运行时解析实现类）
 │   ├── PackageManagerHook.java  # 版本号伪装
 │   ├── JsonVersionHook.java     # JSON 版本字段压制（库的 getter）
 │   ├── JsonClamp.java           # 纯函数：解析并改写 JSON 文本（可单测）
@@ -292,6 +306,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── UpdateCopyTest.java          # 强制更新弹窗判定的单测
 ├── LayerStatusTest.java         # 层状态编码 / 命中计数 / 通知时机的单测
 ├── DiagnosisTest.java           # 「网络层全盲」「只剩弹窗层」判定的单测
+├── CronetHookTest.java          # Cronet 读块能否改写的单测（部分 JSON / 非 UTF-8 / 超长）
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -344,12 +359,13 @@ keystore.properties.example      # 本地签名配置模板
 - **JSON 层只覆盖「Map 式」解析**：只有 `JSONObject.getXxx(key)` / `JsonObject.get(key)` 这类写法会被拦。
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
-- **请求层覆盖 OkHttp 与 HttpURLConnection**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
+- **请求层覆盖 OkHttp / HttpURLConnection / Cronet**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
   `RequestBody.create(MediaType, String)`、`FormBody$Builder.add`、`MultipartBody$Builder.addFormDataPart`，
-  以及 `HttpURLConnection` 的 header 与 JSON 响应体都覆盖了。
+  `HttpURLConnection` 的 header 与 JSON 响应体，以及 Cronet 的 `addHeader` 都覆盖了。
   仍未覆盖：`HttpURLConnection` 的请求体（它直接写进
-  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、带文件的 multipart 部件、`Cronet`、
-  WebView 里的 H5 更新页；OkHttp 被 relocate（改包名）的应用也拦不到。
+  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、带文件的 multipart 部件、
+  Cronet 的 URL 查询参数（URL 在 `newUrlRequestBuilder` 时已固定）、WebView 里的 H5 更新页；
+  OkHttp 被 relocate（改包名）的应用也拦不到。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
   `IPackageManager` binder 的调用不在覆盖范围内。
@@ -368,8 +384,10 @@ keystore.properties.example      # 本地签名配置模板
 - **应用商店**：Google Play、各家应用商店自己显示的「更新」按钮来自商店进程，不受本模块影响。
 - **功能开关**：少数应用会把 `versionCode` 当功能开关用（如 `if (versionCode >= 500)`），伪装后可能出现显示异常；取消勾选即可恢复。
 - **OEM 定制**：模块 hook 的是 AOSP 的 `ApplicationPackageManager`，极少数深度定制 ROM 若替换了该类，版本伪装可能不生效（请求层与数据层仍然有效）。
-- **响应体层只覆盖 OkHttp**：`HttpURLConnection`、Cronet、WebView 里的 H5 更新页、以及走原生库的请求
-  都不经过 `okhttp3.ResponseBody`；`charStream()` 还需要 `Content-Type` 含 `json`，长度未知（chunked）
+- **响应体层覆盖 OkHttp 与 HttpURLConnection，Cronet 只是逐块尽力**：Cronet 把字节按块交给
+  应用的 `onReadCompleted`，所以只有「这一块本身就是完整 JSON、是 UTF-8、改写后还放得进同一个
+  buffer」时才会改；被拆成多块的 JSON 会整段漏掉。WebView 里的 H5 更新页、走原生库的请求完全不在
+  覆盖范围内。OkHttp 一侧的 `charStream()` 还需要 `Content-Type` 含 `json`，长度未知（chunked）
   也处理，但超过 256 KiB 的响应会原样放行。
 - **响应体层会改动业务数据**：如果应用对响应体做校验和 / 签名验证，改写会导致校验失败；
   关掉「响应体层」开关即可（其余层不受影响）。
@@ -410,16 +428,20 @@ I Freeze: version spoof ready (9 PackageManager methods)
 I Freeze: request version rewrite ready: okhttp3.Request$Builder (2 methods)
 I Freeze: request version rewrite ready: okhttp3.HttpUrl$Builder (2 methods)
 I Freeze: http url connection rewrite ready (2 methods)
+I Freeze: cronet layer ready (resolved at runtime)
 I Freeze: request body rewrite ready
 I Freeze: org.json clamp ready (13 getters)
 I Freeze: gson clamp ready (JsonObject.get)
 I Freeze: response clamp ready (3 methods)
+I Freeze: cronet response clamp ready: com.example.app.UpdateCallback
 I Freeze: store jump blocking ready (5 methods)
 I Freeze: update dialog dismissal ready (2 methods)
 I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
+I Freeze: cronet request header X-App-Version: 1.2.0 -> 999.999.999
 I Freeze: request body version raised
 I Freeze: request body form field version: 1.2.0 -> 999.999.999
 I Freeze: response clamp (string): 7 chars of version fields lowered
+I Freeze: cronet response clamp: 6 bytes of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
 I Freeze: dismissed forced update dialog: 版本过低
 ```
@@ -434,6 +456,10 @@ I Freeze: dismissed forced update dialog: 版本过低
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
 | `request body form field <name>: ... -> ...` | 表单字段（`FormBody` / multipart）里的版本号被抬高 |
 | `http header <name>: ... -> ...` | `HttpURLConnection` 的 header 被改写；这条出现说明该应用不走 OkHttp |
+| `cronet layer ready (resolved at runtime)` | 该应用打包了 Cronet，且已从抽象 builder 解析出真实实现类 |
+| `cronet request header <name>: ... -> ...` | Cronet 的请求头被改写 |
+| `cronet response clamp ready: <类名>` | Cronet 的响应体层已挂到应用的 Callback 上 |
+| `cronet response clamp: N bytes ...` | Cronet 的某一读块被改写；说明该响应是完整的小 JSON |
 | `request body rewrite inactive: okhttp3 ...` | 该 App 不用 OkHttp，请求体层无效 |
 | `response clamp (string/bytes/charStream): N chars ...` | 响应体层生效，N 是被压低的总字符数；`charStream` 说明命中了 Retrofit 的 Converter |
 | `response clamp inactive: okhttp3 is not part of this package` | 该 App 不用 OkHttp，响应体层无效（JSON 层仍可能生效） |
@@ -466,7 +492,8 @@ Release 包默认没有逐次日志，需要逐次排查时请构建 debug 变�
    - `missing:` 里有 `body` / `response` 而 `request` 是 ready → 该 App 不用 OkHttp，
      POST 的 JSON 体与响应体文本都改不到，只剩数据层与拦截层可用。
    - 只 `preparing` + `version spoof ready`，其余全 skipped → 应用用的是 **WebView 里的 H5 更新页**、
-     `Cronet`、或原生库自己发请求；此时能指望的只有弹窗层（`dialog` 是否 ready 看状态页）。
+     原生库自己发请求，或打包了 Cronet 但没解析出具现实例（日志里没有 `cronet layer ready`）；
+     此时能指望的只有弹窗层（`dialog` 是否 ready 看状态页）。
 4. **弹窗一闪而过 / 又弹出来**。说明命中了弹窗层但应用在 `onDismiss` 里继续走了更新流程，
    或者弹窗是自绘的 `Dialog`（`missing: dialog`）。前者关掉「弹窗层」对比验证，后者只能靠网络层。
 5. **关掉「伪装 versionName」再试**。模块把 `PackageManager` 的 versionName 报告成 `999.999.999`，

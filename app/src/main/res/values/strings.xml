@@ -9,7 +9,7 @@
     <string name="status_empty">No events yet. Open a scoped app once, then come back.</string>
     <string name="status_layers">%1$d/%2$d layers ready</string>
     <string name="status_layer_hits">%1$d interceptions</string>
-    <string name="diagnosis_dialog_only">No request or response can be rewritten for this app (it does not use OkHttp or HttpURLConnection). Only the dialog layer is left; if an update prompt has no "later" button it will still be dismissed. Apps with update buttons inside a web page, Cronet or a native library cannot be frozen.</string>
+    <string name="diagnosis_dialog_only">No request or response can be rewritten for this app (it uses neither OkHttp nor HttpURLConnection, and no Cronet implementation was resolved). Only the dialog layer is left; if an update prompt has no "later" button it will still be dismissed. Updates driven from a web page, a native library, or a Cronet response split across chunks cannot be frozen.</string>
     <string name="diagnosis_network_blind">No request or response can be rewritten for this app, and the dialog layer is not installed either. This app cannot be frozen with the current build; please report its package name.</string>
     <string name="clear_status">Clear status</string>
     <string name="switches_title">Layers</string>

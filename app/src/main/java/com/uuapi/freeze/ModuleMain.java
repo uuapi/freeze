@@ -97,6 +97,14 @@ public class ModuleMain extends XposedModule {
             LayerStatus.off(LayerStatus.RESPONSE);
         }
 
+        // Cronet is not a switch of its own: it is extra coverage for the request and response
+        // layers, so it is installed unconditionally and obeys their switches internally.
+        try {
+            new CronetHook(this, target).install();
+        } catch (Throwable throwable) {
+            Logs.warn(this, "cronet layer installation failed", throwable);
+        }
+
         if (Config.BLOCK_STORE_JUMPS) {
             try {
                 new MarketJumpHook(this, target).install();
