@@ -62,7 +62,7 @@ final class JsonVersionHook {
     private void hookOrgJson() {
         Class<?> owner = Reflect.findClass(target.classLoader, "org.json.JSONObject");
         if (owner == null) {
-            Logs.warn(xposed, "org.json not found, clamp skipped");
+            Logs.info(xposed, "org.json clamp skipped: no org.json in this package");
             return;
         }
         int before = typedHooks;

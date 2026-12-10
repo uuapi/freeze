@@ -11,9 +11,14 @@ import io.github.libxposed.api.XposedInterface;
  * {@link ResponseBodyHook}.
  *
  * <p>{@link RequestVersionHook} can only reach headers and URL parameters. A growing share of apps
- * post a JSON body instead - {@code {"versionCode":1200,"channel":"beta"}} - and those requests told
- * the server the real version, so the server answered "update available" no matter what the headers
- * said.
+ * post the version in the body instead - {@code {"versionCode":1200,"channel":"beta"}} or
+ * {@code version=1.2.0} as a form field - and those requests told the server the real version, so
+ * the server answered "update available" no matter what the headers said.
+ *
+ * <p>Three entry points are covered: the {@code RequestBody.create(MediaType, String)} factory (JSON
+ * text, and OkHttp 4's {@code String.toRequestBody()}), {@code FormBody.Builder.add} (urlencoded
+ * forms) and {@code MultipartBody.Builder.addFormDataPart} (multipart forms). All three carry the
+ * value as a plain string, so they share one conservative rule.
  *
  * <p>Only the installed version is raised, never an arbitrary number, so a body field such as
  * {@code {"version":2}} that means an API revision keeps its meaning. See {@link JsonClamp#raise}.
@@ -41,12 +46,88 @@ final class RequestBodyHook {
             return;
         }
         int hooked = hookStringFactory(body);
+        hooked += hookFormField();
+        hooked += hookMultipartField();
         if (hooked > 0) {
-            Logs.info(xposed, "request body rewrite ready");
+            Logs.info(xposed, "request body rewrite ready (" + hooked + " entry points)");
             LayerStatus.ready(LayerStatus.BODY);
         } else {
             Logs.warn(xposed, "request body rewrite unavailable: RequestBody has no known factory");
             LayerStatus.failed(LayerStatus.BODY);
+        }
+    }
+
+    /**
+     * {@code FormBody} is how OkHttp 3 posts {@code application/x-www-form-urlencoded} data, and a
+     * growing number of update checks send {@code version=1.2.0} as a form field instead of a header
+     * or JSON key. The builder receives the raw value, so the same conservative rule as the header
+     * layer applies: only a value that is exactly the installed version is raised.
+     */
+    private int hookFormField() {
+        Class<?> builder = Reflect.findClass(target.classLoader, "okhttp3.FormBody$Builder");
+        if (builder == null) {
+            return 0;
+        }
+        Method add = Reflect.findPublicMethod(builder, "add", String.class, String.class);
+        return hookField(builder, add, "form");
+    }
+
+    /** {@code addFormDataPart(name, value)} carries the same raw value for multipart uploads. */
+    private int hookMultipartField() {
+        Class<?> builder = Reflect.findClass(target.classLoader, "okhttp3.MultipartBody$Builder");
+        if (builder == null) {
+            return 0;
+        }
+        Method add = Reflect.findPublicMethod(builder, "addFormDataPart", String.class, String.class);
+        return hookField(builder, add, "multipart");
+    }
+
+    private int hookField(Class<?> owner, Method method, String label) {
+        if (method == null) {
+            return 0;
+        }
+        try {
+            xposed.hook(method).intercept(chain -> {
+                Object name = chain.getArg(0);
+                Object value = chain.getArg(1);
+                if (!(name instanceof String) || !(value instanceof String)
+                        || !Config.REQUEST_BODY_REWRITE) {
+                    return chain.proceed();
+                }
+                String replaced = rewriteField((String) name, (String) value);
+                if (replaced == null) {
+                    return chain.proceed();
+                }
+                logField(label, (String) name, (String) value, replaced);
+                LayerStatus.hit(LayerStatus.BODY);
+                return chain.proceed(new Object[]{name, replaced});
+            });
+            return 1;
+        } catch (Throwable throwable) {
+            Logs.warn(xposed, "cannot hook " + owner.getSimpleName() + "." + method.getName(), throwable);
+            return 0;
+        }
+    }
+
+    /**
+     * @return the replacement value, or {@code null} when the field must stay as it is
+     */
+    private String rewriteField(String name, String value) {
+        return RewriteRules.rewriteRequest(
+                name,
+                value,
+                target.versionName(),
+                target.versionCode(),
+                Config.SPOOF_VERSION_NAME,
+                String.valueOf(target.spoofedVersionCode()));
+    }
+
+    private void logField(String label, String name, String from, String to) {
+        String message = "request body " + label + " field " + name + ": " + from + " -> " + to;
+        if (logged.size() < 8 && logged.add(label + ':' + name)) {
+            Logs.info(xposed, message);
+        } else {
+            Logs.debug(xposed, message);
         }
     }
 

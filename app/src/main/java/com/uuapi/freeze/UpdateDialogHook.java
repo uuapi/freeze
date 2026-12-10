@@ -48,6 +48,13 @@ final class UpdateDialogHook {
     private final XposedInterface xposed;
     private final Target target;
 
+    /**
+     * One handler for every dismissal. The main looper exists by the time the hook is installed, and
+     * a dialog is always shown on the main thread, so a single instance is enough and avoids
+     * allocating one per dismissed dialog.
+     */
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     private boolean logged;
 
     UpdateDialogHook(XposedInterface xposed, Target target) {
@@ -122,7 +129,7 @@ final class UpdateDialogHook {
 
         final Dialog victim = (Dialog) dialog;
         // Posted, not called inline: dismissing inside show() leaves a half-created window.
-        new Handler(Looper.getMainLooper()).post(() -> {
+        mainHandler.post(() -> {
             try {
                 victim.dismiss();
             } catch (Throwable ignored) {

@@ -9,6 +9,8 @@
     <string name="status_empty">还没有记录。打开一次作用域内的应用，再回到这里。</string>
     <string name="status_layers">%1$d/%2$d 层就绪</string>
     <string name="status_layer_hits">命中 %1$d 次</string>
+    <string name="diagnosis_dialog_only">该应用不走 OkHttp / HttpURLConnection，请求与响应都无法改写，只剩弹窗层：如果更新弹窗没有「稍后」这类退路，仍会被关掉；H5 更新页、Cronet、原生库发请求的应用拦不住。</string>
+    <string name="diagnosis_network_blind">该应用不走 OkHttp / HttpURLConnection，且弹窗层也没装上。当前版本拦不住它，请反馈包名。</string>
     <string name="clear_status">清空状态</string>
     <string name="switches_title">拦截层</string>
     <string name="switch_request_rewrite">请求层：改写发给服务端的版本号</string>

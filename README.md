@@ -65,6 +65,16 @@ hook `okhttp3.Request$Builder.header/addHeader` 与 `okhttp3.HttpUrl$Builder.add
 方向和响应体层相反：响应体是「比我新就压低」，请求体是「**恰好等于本机版本**就抬高」。
 这条同样保守——`{"version":2}` 表示接口版本，不等于本机版本，原样放过。
 
+表单形式的请求同样覆盖，它们走的是另外两个入口，值都是未经编码的原始字符串：
+
+| 入口 | 覆盖的写法 |
+| --- | --- |
+| `FormBody$Builder.add(name, value)` | `application/x-www-form-urlencoded`，即 `version=1.2.0` 这类表单字段 |
+| `MultipartBody$Builder.addFormDataPart(name, value)` | multipart 表单里的纯文本字段（带文件的那条重载不动） |
+
+两个入口复用**请求头那套规则**（`RewriteRules.rewriteRequest`）：字段名要像版本、值要恰好等于本机版本，
+`api_version` / `minVersion` 这类约束字段依旧排除。因此 `version=2` 这种接口版本表单不会被改坏。
+
 ### 3）系统层：让本地比较永远不成立
 ```java
 PackageInfo info = pm.getPackageInfo(getPackageName(), 0);
@@ -246,6 +256,7 @@ app/src/main/
 │   ├── UpdateDialogHook.java    # 强制更新弹窗的关闭（第 7 层）
 │   ├── UpdateCopy.java          # 纯函数：弹窗文案判定（可单测）
 │   ├── LayerStatus.java         # 纯函数：各层状态与命中计数的编码（可单测）
+│   ├── Diagnosis.java           # 纯函数：把层状态变成一句结论（可单测）
 │   ├── RewriteRules.java        # 纯函数：是否改写 / 是否拦截（可单测）
 │   ├── VersionRules.java        # 字段名匹配 + 版本号比较
 │   ├── VersionProbe.java        # 装 hook 之前读取真实版本
@@ -280,6 +291,7 @@ app/src/test/java/com/uuapi/freeze/
 ├── ModuleMetadataTest.java      # module.prop / java_init.list 的一致性单测
 ├── UpdateCopyTest.java          # 强制更新弹窗判定的单测
 ├── LayerStatusTest.java         # 层状态编码 / 命中计数 / 通知时机的单测
+├── DiagnosisTest.java           # 「网络层全盲」「只剩弹窗层」判定的单测
 └── TargetTest.java              # 版本状态机的单测
 
 keystore.properties.example      # 本地签名配置模板
@@ -333,10 +345,11 @@ keystore.properties.example      # 本地签名配置模板
   `new Gson().fromJson(json, Bean.class)`、`JSON.parseObject(json, Bean.class)` 通过反射绑定字段，
   根本不经过这些 getter —— 这类写法由**响应体层**覆盖（见原理 5）。
 - **请求层覆盖 OkHttp 与 HttpURLConnection**：OkHttp 的 header（含 `User-Agent`）、URL 参数、
-  `RequestBody.create(MediaType, String)`，以及 `HttpURLConnection` 的 header 与 JSON 响应体都覆盖了。
-  仍未覆盖：`MultipartBody` / `FormBody`、`HttpURLConnection` 的请求体（它直接写进
-  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、`Cronet`、WebView 里的 H5 更新页；
-  OkHttp 被 relocate（改包名）的应用也拦不到。
+  `RequestBody.create(MediaType, String)`、`FormBody$Builder.add`、`MultipartBody$Builder.addFormDataPart`，
+  以及 `HttpURLConnection` 的 header 与 JSON 响应体都覆盖了。
+  仍未覆盖：`HttpURLConnection` 的请求体（它直接写进
+  `getOutputStream()`，要改就得缓冲整个上传，风险大于收益）、带文件的 multipart 部件、`Cronet`、
+  WebView 里的 H5 更新页；OkHttp 被 relocate（改包名）的应用也拦不到。
 - **PackageManager 覆盖边界**：已覆盖 `getPackageInfo*`（含 `AsUser`、`PackageInfoFlags`、`VersionedPackage`）
   与 `getInstalledPackages*`；`getPackageArchiveInfo`（本地 APK 文件）和 App 直接走
   `IPackageManager` binder 的调用不在覆盖范围内。
@@ -379,6 +392,8 @@ keystore.properties.example      # 本地签名配置模板
 （回传的是 INFO 级别的日志，与 logcat 同源）。列表最多保留每个应用 20 条、最多 32 个应用，可一键清空。
 
 `missing` 里的名字就是下表的层标识（`request` / `body` / `pm` / `json` / `response` / `http` / `jump` / `dialog`）。
+如果网络层（前五个）一个都没起来，这一行下面还会直接给出一句结论：该应用不走 OkHttp / HttpURLConnection，
+能指望的只剩弹窗层——或者连弹窗层也没装上，那当前版本就拦不住它。
 
 也可以直接看 logcat：
 
@@ -403,6 +418,7 @@ I Freeze: store jump blocking ready (5 methods)
 I Freeze: update dialog dismissal ready (2 methods)
 I Freeze: request version X-Client-Version: 1.2.0 -> 999.999.999
 I Freeze: request body version raised
+I Freeze: request body form field version: 1.2.0 -> 999.999.999
 I Freeze: response clamp (string): 7 chars of version fields lowered
 I Freeze: blocked forced update jump: market://details?id=com.example.app
 I Freeze: dismissed forced update dialog: 版本过低
@@ -416,6 +432,7 @@ I Freeze: dismissed forced update dialog: 版本过低
 | `request rewrite skipped: okhttp3... not found` | 该 App 没打包 OkHttp（或改过包名），请求层、请求体层与响应体层对它无效 |
 | `gson clamp skipped: gson is not part of this package` | 该 App 不用 Gson；org.json / fastjson 命中与否同理 |
 | `request body version raised` | 请求体层生效：POST 的 JSON 里确实带了本机版本号 |
+| `request body form field <name>: ... -> ...` | 表单字段（`FormBody` / multipart）里的版本号被抬高 |
 | `http header <name>: ... -> ...` | `HttpURLConnection` 的 header 被改写；这条出现说明该应用不走 OkHttp |
 | `request body rewrite inactive: okhttp3 ...` | 该 App 不用 OkHttp，请求体层无效 |
 | `response clamp (string/bytes/charStream): N chars ...` | 响应体层生效，N 是被压低的总字符数；`charStream` 说明命中了 Retrofit 的 Converter |

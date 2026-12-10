@@ -195,5 +195,13 @@ public class MainActivity extends Activity {
             builder.append(" · ").append(String.join(", ", missing));
         }
         builder.append('\n');
+
+        // A measurement is not an answer: when nothing about requests or responses can be rewritten,
+        // say so instead of leaving the user to interpret "missing: request, body, response, http".
+        if (Diagnosis.onlyDialogLeft(layers)) {
+            builder.append("  ").append(getString(R.string.diagnosis_dialog_only)).append('\n');
+        } else if (Diagnosis.networkBlind(layers)) {
+            builder.append("  ").append(getString(R.string.diagnosis_network_blind)).append('\n');
+        }
     }
 }

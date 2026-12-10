@@ -47,6 +47,8 @@ final class MarketJumpHook {
                 Intent.class, Bundle.class);
         hooked += hook(loader, "android.content.ContextWrapper", "startActivityForResult",
                 Intent.class, int.class);
+        hooked += hook(loader, "android.content.ContextWrapper", "startActivityForResult",
+                Intent.class, int.class, Bundle.class);
 
         if (hooked > 0) {
             Logs.info(xposed, "store jump blocking ready (" + hooked + " methods)");
